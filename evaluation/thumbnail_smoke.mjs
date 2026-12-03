@@ -1,4 +1,5 @@
 // Select thumbnail candidates from real frozen renders through CLI and MCP.
+import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -28,9 +29,9 @@ function writeJson(name, value) {
   fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
   return file;
 }
-function cli(args) {
-  const run = spawnSync(avw, ['--ffmpeg', ffmpeg, '--ffprobe', ffprobe, '--workspace', root, ...args],
-    { encoding: 'utf8', timeout: 120000 });
+function cli(args, { probe = ffprobe, decoder = ffmpeg, env = process.env } = {}) {
+  const run = spawnSync(avw, ['--ffmpeg', decoder, '--ffprobe', probe, '--workspace', root, ...args],
+    { env, encoding: 'utf8', timeout: 120000, maxBuffer: 8 * 1024 * 1024 });
   if (run.status !== 0) throw new Error(`CLI failed: ${run.stderr} ${run.stdout}`);
   return JSON.parse(run.stdout).result;
 }
@@ -54,8 +55,9 @@ try {
   await call({ command: 'import', project: 'project', source: 'source.mp4', id: 'source',
     expectedRevision: 0, key: 'thumbnail-import-source' });
   await call({ command: 'assemble', project: 'project', expectedRevision: 1, key: 'thumbnail-assembly',
-    edit: { outputId: 'candidate', name: 'Candidate', quality: 'lossless', cuts: [
-      { id: 'cut', assetId: 'source', startMs: 0, endMs: 2000 },
+    edit: { outputId: 'candidate', name: 'Candidate', quality: 'lossless', allowReorder: true, cuts: [
+      { id: 'outgoing', assetId: 'source', startMs: 1001, endMs: 2002 },
+      { id: 'incoming', assetId: 'source', startMs: 0, endMs: 1001 },
     ] } });
   const job = await call({ command: 'render-start', project: 'project', sequence: 'candidate',
     expectedRevision: 2, key: 'thumbnail-render', noLaunch: true });
@@ -134,6 +136,74 @@ try {
   if (JSON.stringify(cliFrame.metadata) !== JSON.stringify(metadata) || cliFrame.content.data !== content.data) {
     throw new Error('CLI and MCP review frames differ');
   }
+  async function checkStrip(indices, edge, columns) {
+    const media = { kind: 'review-strip', project: 'project', jobId: job.id, frameIndices: indices };
+    const strip = await client.callTool({ name: 'avw-media', arguments: media });
+    assert.equal(strip.isError, false, JSON.stringify(strip.structuredContent));
+    const meta = strip.structuredContent.result;
+    const block = strip.content.find(item => item.type === 'image');
+    const bytes = Buffer.from(block.data, 'base64');
+    const rows = Math.ceil(indices.length / columns);
+    assert.equal(block.mimeType, 'image/png');
+    assert.equal(meta.kind, 'review-strip');
+    assert.equal(meta.revision, 2);
+    assert.deepEqual(meta.frameRate, { numerator: 30000, denominator: 1001 });
+    assert.equal(meta.artifactId, manifest.artifactId);
+    assert.deepEqual(meta.source, manifest.source);
+    assert.equal(meta.bytes, bytes.length);
+    assert.ok(bytes.length <= 2 * 1024 * 1024);
+    assert.equal(meta.sha256, createHash('sha256').update(bytes).digest('hex'));
+    assert.deepEqual([meta.columns, meta.rows, meta.tileWidth, meta.tileHeight], [columns, rows, edge, edge * 9 / 16]);
+    assert.deepEqual([meta.width, meta.height], [columns * meta.tileWidth, rows * meta.tileHeight]);
+    assert.deepEqual(meta.tiles.map(tile => tile.frameIndex), indices);
+
+    const file = path.join(root, `strip-${indices.length}.png`);
+    fs.writeFileSync(file, bytes);
+    const pixels = decode(['-i', file, '-frames:v', '1']);
+    const expected = Buffer.alloc(meta.width * meta.height * 3); // Empty cells remain black.
+    for (const [i, tile] of meta.tiles.entries()) {
+      assert.deepEqual([tile.row, tile.column], [Math.floor(i / columns), i % columns]);
+      const pts = tile.decodedTimestamp;
+      assert.equal(pts.value * pts.rate.denominator * 30000, tile.frameIndex * 1001 * pts.rate.numerator);
+      const reference = decode(['-i', preview.path, '-vf',
+        `select=eq(n\\,${tile.frameIndex}),scale=${meta.tileWidth}:${meta.tileHeight}`, '-frames:v', '1']);
+      for (let y = 0; y < meta.tileHeight; y++) {
+        const offset = ((tile.row * meta.tileHeight + y) * meta.width + tile.column * meta.tileWidth) * 3;
+        const stride = meta.tileWidth * 3;
+        reference.copy(expected, offset, y * stride, (y + 1) * stride);
+      }
+    }
+    assert.ok(pixels.equals(expected), 'strip pixels differ from independent full-video decoding');
+    const mediaFile = writeJson(`strip-${indices.length}.json`, media);
+    assert.deepEqual(cli(['agent-media', '--request', mediaFile]), { metadata: meta, content: block });
+    if (indices.length > 2) {
+      // Source files verified by the original render remain usable without packet hints.
+      assert.deepEqual(cli(['agent-media', '--request', mediaFile], { probe: path.join(root, 'absent-ffprobe') }),
+        { metadata: meta, content: block });
+    }
+    return media;
+  }
+  const boundaryRequest = await checkStrip([29, 30], 512, 2);
+  await checkStrip([59, 30, 0, 29], 384, 2);
+  await checkStrip([59, 30, 0, 29, 30], 256, 3);
+  await checkStrip([0, 59, 15, 30, 29, 58, 14, 1], 256, 4);
+  // Frames 0 and 15 in the opening shot seek to the same H.264 key packet.
+  const decoder = path.join(root, 'count-decodes');
+  const trace = path.join(root, 'decodes');
+  fs.writeFileSync(decoder, '#!/bin/sh\nprintf d >> "$AVW_TEST_TRACE"\nexec "$AVW_TEST_DECODER" "$@"\n', { mode: 0o700 });
+  const traced = { decoder, env: { ...process.env, AVW_TEST_TRACE: trace, AVW_TEST_DECODER: ffmpeg } };
+  const sameKey = writeJson('same-key.json', { ...boundaryRequest, frameIndices: [0, 15] });
+  const args = ['agent-media', '--request', sameKey];
+  const shared = cli(args, traced);
+  assert.equal(fs.readFileSync(trace, 'utf8'), 'd', 'wide same-key frames should share one decode');
+  const separate = cli(args, { ...traced, probe: path.join(root, 'absent-ffprobe') });
+  assert.deepEqual(separate, shared);
+  assert.equal(fs.readFileSync(trace, 'utf8'), 'ddd', 'fallback should add two independent decodes');
+  for (const frameIndices of [[0], Array(9).fill(0), [-1, 0], [59, 60]]) {
+    const bad = await client.callTool({ name: 'avw-media', arguments: { ...boundaryRequest, frameIndices } });
+    assert.ok(bad.isError);
+    assert.ok(bad.content.every(item => item.type !== 'image'));
+  }
   const first = path.join(result.path, manifest.candidates[0].path);
   const firstHash = sha(first);
   const existing = await call(request, false);
@@ -150,6 +220,9 @@ try {
     const failed = await client.callTool({ name: 'avw-media', arguments: frameRequest });
     if (!failed.isError || !failed.structuredContent.error.message.includes('bytes changed')
         || failed.content.some(block => block.type === 'image')) throw new Error('Changed preview returned an inline frame');
+    const failedStrip = await client.callTool({ name: 'avw-media', arguments: boundaryRequest });
+    assert.ok(failedStrip.isError && failedStrip.structuredContent.error.message.includes('bytes changed'));
+    assert.ok(failedStrip.content.every(item => item.type !== 'image'));
   } finally { fs.writeFileSync(preview.path, previewBytes); }
   if ((await call({ command: 'status', project: 'project' })).revision !== 3
       || sha(source) !== sourceHash || sha(master.path) !== masterHash || sha(preview.path) !== previewHash) {
@@ -157,7 +230,8 @@ try {
   }
   writeJson('summary.json', { passed: true, officialMcpSdk: true, namedCliAndJsonEquivalent: true,
     frozenRevision: 2, currentRevision: 3, sourceRole: preview.role, candidates: selection.atMs.length,
-    inlineCliAndMcpMatchFrozenFrame: true,
+    inlineCliAndMcpMatchFrozenFrame: true, orderedStripMatchesReferencePixelsAndPts: true,
+    stripPreservesDuplicatesAndHandlesAbsentPacketHints: true, wideSameKeyFramesShareOneDecode: true,
     decodedPngMatchesReferenceFrames: true, exactFractionalRateDecodedPtsChecked: true, sourceAndRenderUnchanged: true,
     outOfRangeAndDuplicateFramesRejected: true, changedPreviewRejected: true, destinationNotOverwritten: true });
   console.log('Thumbnail candidates passed:', path.join(root, 'summary.json'));

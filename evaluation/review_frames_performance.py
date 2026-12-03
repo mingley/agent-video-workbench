@@ -20,9 +20,22 @@ def run(args, data=None):
 
 
 def benchmark(args, root):
+    encoder = args.ffmpeg
+    if args.gop:
+        # Control only the fixture's H.264 encode. AVW still verifies the resulting render.
+        encoder = root / "fixture-encoder"
+        encoder.write_text("#!/usr/bin/env python3\nimport os, sys\n"
+                           f"tool = {str(args.ffmpeg)!r}\n"
+                           "args = sys.argv[1:]\n"
+                           "if 'libx264' in args and args[-1].endswith('.mp4'):\n"
+                           f"    args[-1:-1] = ['-g', '{args.gop}', '-keyint_min', '{args.gop}', '-sc_threshold', '0']\n"
+                           "os.execv(tool, [tool, *args])\n")
+        encoder.chmod(0o700)
+
     def request(binary, command, **fields):
         payload = {"command": command, "project": "project", **fields}
-        output = run([binary, "--workspace", root, "--ffmpeg", args.ffmpeg, "--ffprobe", args.ffprobe,
+        ffmpeg = encoder if command == "render-start" else args.ffmpeg
+        output = run([binary, "--workspace", root, "--ffmpeg", ffmpeg, "--ffprobe", args.ffprobe,
                       "request", "-"], json.dumps(payload).encode())
         return json.loads(output)["result"]
 
@@ -42,6 +55,12 @@ def benchmark(args, root):
     run([args.before, "worker", root / "project"])
     status = request(args.before, "job-status", id=job)
     assert status["state"] == "succeeded", status
+    artifact = request(args.before, "artifact", id=job, preview=True)
+    packets = json.loads(run([args.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_packets",
+                              "-show_entries", "packet=flags", "-of", "json", artifact["path"]]))["packets"]
+    keyframes = sum("K" in packet["flags"] for packet in packets)
+    if args.gop:
+        assert keyframes == (len(packets) + args.gop - 1) // args.gop, (keyframes, len(packets), args.gop)
 
     # Count external processes in separate untimed runs so tracing does not affect medians.
     trace = root / "media-calls"
@@ -94,7 +113,7 @@ def benchmark(args, root):
                         "mediaProcesses": calls}
     return {"size": "1280x720", "framesPerSecond": 30, "outputSeconds": 8, "pairs": args.repeats,
             "machine": platform.machine(), "ffmpeg": run([args.ffmpeg, "-version"]).decode().splitlines()[0],
-            "manifestsAndPngHashesMatched": True, "cases": result}
+            "reviewKeyPackets": keyframes, "manifestsAndPngHashesMatched": True, "cases": result}
 
 
 if __name__ == "__main__":
@@ -102,6 +121,7 @@ if __name__ == "__main__":
     for arg in ("before", "after", "ffmpeg", "ffprobe"):
         parser.add_argument("--" + arg, type=Path, required=True)
     parser.add_argument("--repeats", type=int, default=5)
+    parser.add_argument("--gop", type=int, choices=(30, 250), help="Set the fixture's keyframe interval in frames")
     options = parser.parse_args()
     if options.repeats < 1:
         parser.error("repeats must be positive")

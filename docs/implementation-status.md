@@ -1,5 +1,47 @@
 # Implementation and qualification
 
+## Comparing exact edited frames on main
+
+`review-strip` returns two to eight selected output frames in one PNG, with
+each tile's verified timestamp and position. The first use case is checking
+the outgoing and incoming frames of a cut, as in Premiere's trim monitor.
+The generated 30000/1001 fps edit cuts at 1.001 seconds. The CLI and MCP tests
+compare both sides, out-of-order selections, repeated frames and the final
+frame against independent decodes from the beginning of the review video.
+[Review-strip request](creator-agent-toolkit.md#send-evidence-to-an-agent) ·
+[Adobe trim mode](https://helpx.adobe.com/premiere/desktop/edit-projects/trim-clips/about-trim-mode.html)
+
+Both review strips and saved thumbnails can share decoding across more widely
+spaced frames. When two seeks resolve to the same key packet, AVW decodes a
+bounded run once and checks every selected frame's presentation timestamp.
+Unavailable packet hints fall back to the existing nearby-frame grouping.
+The grouping draws on Switchboard's work on amortizing decode setup, and
+the benchmark uses the 30- and 250-frame keyframe intervals from NVIDIA's
+frame-retrieval tests. AVW runs these cases with CPU FFmpeg.
+[Switchboard](https://doi.org/10.1016/j.future.2026.108768) ·
+[NVIDIA frame retrieval](https://docs.nvidia.com/video-technologies/pynvvideocodec/pynvc-api-prog-guide/application-note.html#frame-retrieval)
+
+The table gives median end-to-end CLI times for saved thumbnails across seven
+alternating pairs against `1f223dd`, on Linux x86_64 with FFmpeg 8.0.1.
+Each binary used the same eight-second 720p30 review for each interval.
+The fixture contained one key packet at interval 250 and eight at interval 30.
+All complete manifests and PNG hashes matched, including caller order.
+[Reproduce with `--repeats 7 --gop 250` and `--gop 30`](../evaluation/review_frames_performance.py)
+
+| Keyframe interval | Selected frames | Before | After | Media processes before → after |
+| ---: | --- | ---: | ---: | ---: |
+| 250 | One | 421 ms | 410 ms | 1 → 1 |
+| 250 | Eight near a cut | 484 ms | 508 ms | 1 → 1 |
+| 250 | Eight one second apart | 2,801 ms | 672 ms | 8 → 2 |
+| 30 | One | 81 ms | 85 ms | 1 → 1 |
+| 30 | Eight near a cut | 238 ms | 272 ms | 1 → 1 |
+| 30 | Eight one second apart | 603 ms | 590 ms | 8 → 9 |
+
+The widely spaced long-interval request used one packet probe and one decode.
+On the short-interval control, the probe found that eight separate decodes
+were still needed. An earlier five-pair run measured 530 ms → 574 ms on that
+control, so the extra probe can cost time when keyframes are frequent.
+
 ## Exact output frames on main
 
 `review-frame` returns an edited frame from a completed render over CLI or

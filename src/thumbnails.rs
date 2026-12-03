@@ -1,4 +1,9 @@
 //! Creator-selected thumbnail candidates from a frozen, verified review video.
+mod seeks;
+mod strip;
+
+pub(crate) use strip::review_strip;
+
 use crate::{
     Error, Result, compare, delivery, media,
     process::{self, Uncontrolled},
@@ -22,7 +27,6 @@ use std::{
 };
 
 const MAX_CANDIDATES: usize = 8;
-const MAX_GROUP_GAP: i64 = 8;
 const BUNDLE_EDGE: u32 = 1280;
 const INLINE_EDGE: u32 = 768;
 const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
@@ -317,9 +321,10 @@ impl Review {
     }
 }
 
-enum PngOutput<'a> {
+enum FrameOutput<'a> {
     Files { directory: &'a Path, start: usize },
     Inline,
+    Tiles { edge: u32 },
 }
 
 // FFmpeg interprets percent signs anywhere in an image2 sequence path.
@@ -336,20 +341,21 @@ fn sequence_pattern(directory: &Path) -> PathBuf {
 
 fn extract_frames(
     review: &Review,
-    frames: &[Frame],
+    indices: &[i64],
     backend: &FfmpegBackend,
-    output: PngOutput<'_>,
+    output: FrameOutput<'_>,
 ) -> Result<(Vec<RationalTime>, Vec<u8>)> {
-    let first = frames[0].index;
-    let offsets = frames
+    let first = indices[0];
+    let offsets = indices
         .iter()
-        .map(|frame| format!("eq(n,{})", frame.index - first))
+        .map(|index| format!("eq(n,{})", index - first))
         .collect::<Vec<_>>()
         .join("+");
-    let end = frames[frames.len() - 1].index - first + 1;
+    let end = indices[indices.len() - 1] - first + 1;
     let edge = match output {
-        PngOutput::Files { .. } => BUNDLE_EDGE,
-        PngOutput::Inline => INLINE_EDGE,
+        FrameOutput::Files { .. } => BUNDLE_EDGE,
+        FrameOutput::Inline => INLINE_EDGE,
+        FrameOutput::Tiles { edge } => edge,
     };
     // End the graph after the last requested frame even if the encoder buffers frames.
     let filter = format!(
@@ -373,37 +379,66 @@ fn extract_frames(
         "passthrough",
         "-frames:v",
     ])
-    .arg(frames.len().to_string())
-    .args(["-c:v", "png"]);
+    .arg(indices.len().to_string());
     match output {
-        PngOutput::Files { directory, start } => {
-            cmd.args(["-f", "image2", "-start_number"])
+        FrameOutput::Files { directory, start } => {
+            cmd.args(["-c:v", "png", "-f", "image2", "-start_number"])
                 .arg(start.to_string())
                 .arg(sequence_pattern(directory));
         }
-        PngOutput::Inline => {
-            cmd.args(["-pix_fmt", "rgb24", "-f", "image2pipe", "pipe:1"]);
+        FrameOutput::Inline => {
+            cmd.args([
+                "-c:v",
+                "png",
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "image2pipe",
+                "pipe:1",
+            ]);
+        }
+        FrameOutput::Tiles { .. } => {
+            cmd.args([
+                "-c:v",
+                "ppm",
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "image2pipe",
+                "pipe:1",
+            ]);
         }
     }
     let output = process::run(&mut cmd, Duration::from_secs(120), &mut Uncontrolled)?;
     let (clock, points) = showinfo_timing(&output.stderr)?;
-    if points.len() != frames.len() {
+    if points.len() != indices.len() {
         return Err(invalid(
             "thumbnail decoded frame count differs from the selection",
         ));
     }
-    let mut timestamps = Vec::with_capacity(frames.len());
-    for (pts, frame) in points.into_iter().zip(frames) {
+    let mut timestamps = Vec::with_capacity(indices.len());
+    for (pts, &index) in points.into_iter().zip(indices) {
         let actual = RationalTime::new(pts, clock);
-        if !actual.same_instant(RationalTime::new(frame.index, review.frame_rate))? {
+        if !actual.same_instant(RationalTime::new(index, review.frame_rate))? {
             return Err(invalid(format!(
-                "thumbnail frame {} timestamp differs from the frozen output clock",
-                frame.index
+                "thumbnail frame {index} timestamp differs from the frozen output clock"
             )));
         }
         timestamps.push(actual);
     }
     Ok((timestamps, output.stdout))
+}
+
+fn inline_metadata(review: Review, bytes: &[u8], edge: u32) -> Result<Value> {
+    if bytes.len() as u64 > crate::mcp::MAX_IMAGE_BYTES {
+        return Err(invalid("image exceeds the 2 MiB MCP media limit"));
+    }
+    let mut metadata = png_metadata(bytes, edge)?;
+    review.verify_unchanged()?;
+    for (key, value) in review.metadata {
+        metadata[key] = value;
+    }
+    Ok(metadata)
 }
 
 /// Return a bounded PNG of the edited output without creating a thumbnail bundle.
@@ -420,24 +455,12 @@ pub(crate) fn review_frame(
     }
     let review = Review::open(root, job_id)?;
     let frame = review.frame(at_ms, 0)?;
-    let (times, bytes) = extract_frames(
-        &review,
-        std::slice::from_ref(&frame),
-        backend,
-        PngOutput::Inline,
-    )?;
-    if bytes.len() as u64 > crate::mcp::MAX_IMAGE_BYTES {
-        return Err(invalid("image exceeds the 2 MiB MCP media limit"));
-    }
-    let mut metadata = png_metadata(&bytes, INLINE_EDGE)?;
-    review.verify_unchanged()?;
+    let (times, bytes) = extract_frames(&review, &[frame.index], backend, FrameOutput::Inline)?;
+    let mut metadata = inline_metadata(review, &bytes, INLINE_EDGE)?;
     metadata["kind"] = json!("review-frame");
     metadata["requestedAtMs"] = json!(at_ms);
     metadata["frameIndex"] = json!(frame.index);
     metadata["decodedTimestamp"] = json!(times[0]);
-    for (key, value) in review.metadata {
-        metadata[key] = value;
-    }
     Ok((metadata, bytes))
 }
 
@@ -487,18 +510,18 @@ pub fn create(
         )?;
         let mut candidates = vec![Value::Null; selected.len()];
         let mut start = 1;
-        // Nearby frames share a seek. Widely separated selections skip ahead in the input.
-        for group in selected.chunk_by(|a, b| b.index - a.index <= MAX_GROUP_GAP) {
+        let indices: Vec<_> = selected.iter().map(|frame| frame.index).collect();
+        for group in seeks::plan(&review, &indices, backend) {
             let (times, _) = extract_frames(
                 &review,
-                group,
+                &indices[group.clone()],
                 backend,
-                PngOutput::Files {
+                FrameOutput::Files {
                     directory: &stage,
                     start,
                 },
             )?;
-            for (frame, actual) in group.iter().zip(times) {
+            for (frame, actual) in selected[group].iter().zip(times) {
                 let name = format!("candidate-{start:02}.png");
                 let image = bundle_image(&stage.join(&name))?;
                 candidates[frame.request_index] = json!({"requestedAtMs":frame.at_ms,"frameIndex":frame.index,

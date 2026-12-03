@@ -118,6 +118,13 @@ try {
       || review.result.width !== 160 || review.result.height !== 90 || sha(reviewBytes) !== review.result.sha256) {
     throw new Error('Inline review image lost the master frame or its native dimensions');
   }
+  const stripRequest = { kind: 'review-strip', project: 'project', jobId: render.id, frameIndices: [5, 6] };
+  const strip = await call('avw-media', stripRequest);
+  await assertParity(stripRequest, strip);
+  if (strip.result.source.role !== 'master' || strip.result.width !== 320 || strip.result.height !== 90
+      || !same(strip.result.tiles.map(tile => tile.frameIndex), [5, 6])) {
+    throw new Error('Small review strip lost the native dimensions or frame order');
+  }
   const audioRequest = { kind: 'audio-proxy', project: 'project', jobId: proxy.id, startMs: 250, durationMs: 1000 };
   const audio = await call('avw-media', audioRequest);
   await assertParity(audioRequest, audio);

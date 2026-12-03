@@ -170,7 +170,10 @@ there. Inspect JSON `ok` and job states; a PID is not completion.
     To check a cut or caption, call `avw-media` with
     `{"kind":"review-frame","project":"project","jobId":"<render job ID>","atMs":1500}`.
     It returns the edited SDR frame, its exact decoded timestamp and the render's
-    frozen revision. Use `thumbnail-candidates` to save up to eight output frames
+    frozen revision. To compare the frames before and after a cut in one image,
+    send `{"kind":"review-strip","project":"project","jobId":"<render job ID>","frameIndices":[29,30]}`.
+    Use two to eight zero-based frozen output indices in the desired viewing order.
+    Use `thumbnail-candidates` to save up to eight output frames
     in one request. `batch-delivery` packages per-output briefs, results and
     caller-authored metadata while retaining successful siblings.
     The delivery manifest records failed batch outputs and unresolved feedback;

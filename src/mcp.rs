@@ -40,6 +40,13 @@ pub enum MediaRequest {
         #[schemars(range(min = 0))]
         at_ms: i64,
     },
+    /// Compare 2..8 exact output frames in one image, in the caller's order.
+    ReviewStrip {
+        project: PathBuf,
+        job_id: String,
+        #[schemars(length(min = 2, max = 8), inner(range(min = 0)))]
+        frame_indices: Vec<i64>,
+    },
     ContactSheet {
         project: PathBuf,
         job_id: String,
@@ -195,6 +202,21 @@ fn pcm_wav(pcm: &[u8]) -> Result<Vec<u8>> {
     Ok(wav)
 }
 
+fn edited_image(
+    service: &Service,
+    project: &Path,
+    extract: impl FnOnce(&Path) -> Result<(Value, Vec<u8>)>,
+) -> Result<(Value, Value)> {
+    if service.root.is_none() {
+        return Err(invalid("MCP media requires an authorized workspace"));
+    }
+    let (metadata, png) = extract(&service.path(project)?)?;
+    Ok((
+        metadata,
+        json!({"type":"image","mimeType":"image/png","data":base64(&png)}),
+    ))
+}
+
 pub fn media_request(
     service: &Service,
     request: MediaRequest,
@@ -227,19 +249,16 @@ pub fn media_request(
             project,
             job_id,
             at_ms,
-        } => {
-            if service.root.is_none() {
-                return Err(invalid("MCP media requires an authorized workspace"));
-            }
-            let (metadata, png) = crate::thumbnails::review_frame(
-                &service.path(&project)?,
-                &job_id,
-                at_ms,
-                &service.backend,
-            )?;
-            let content = json!({"type":"image","mimeType":"image/png","data":base64(&png)});
-            Ok((metadata, content))
-        }
+        } => edited_image(service, &project, |root| {
+            crate::thumbnails::review_frame(root, &job_id, at_ms, &service.backend)
+        }),
+        MediaRequest::ReviewStrip {
+            project,
+            job_id,
+            frame_indices,
+        } => edited_image(service, &project, |root| {
+            crate::thumbnails::review_strip(root, &job_id, &frame_indices, &service.backend)
+        }),
         MediaRequest::ContactSheet { project, job_id } => {
             let report = service.execute(Request::Artifact {
                 project,
@@ -502,7 +521,7 @@ pub fn serve(service: &Service, reader: &mut impl BufRead, writer: &mut impl Wri
                 "tools/list" => Some(reply(
                     id.as_ref().unwrap_or(&null),
                     json!({"tools":[{"name":"avw","description":"Persistent video editing, source inspection, transcripts, revision history, background render jobs and verified artifacts. Call agent-guide for the complete workflow.","inputSchema":tool_schema()},
-                    {"name":"avw-media","description":"Receive a source frame, an exact edited frame from a verified render, a storyboard or a contact sheet as PNG, or a short excerpt from a verified source-proxy job as WAV. Use review-frame with a render job ID and output milliseconds to inspect a finished edit.","inputSchema":media_tool_schema()}]}),
+                    {"name":"avw-media","description":"Receive a source frame, an exact edited frame from a verified render, a storyboard or a contact sheet as PNG, or a short excerpt from a verified source-proxy job as WAV. Use review-frame with a render job ID and output milliseconds, or review-strip with 2..8 output frame indices to compare moments in one image.","inputSchema":media_tool_schema()}]}),
                 )),
                 "tools/call" => {
                     let arguments = serde_json::to_vec(&message["params"]["arguments"])?;

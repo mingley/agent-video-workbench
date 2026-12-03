@@ -76,6 +76,24 @@ the verified SDR review video and fits within 768 pixels per axis. The
 request also works from the CLI with `avw --workspace ROOT agent-media
 --request frame.json`, which returns the PNG as base64 in `result.content.data`.
 
+To compare the two sides of a cut, pass the last outgoing frame index and the
+first incoming index to `review-strip`. At 30000/1001 fps, a cut at 1.001
+seconds falls between frames 29 and 30.
+
+```json
+{"kind":"review-strip","project":"project","jobId":"<render job ID>","frameIndices":[29,30]}
+```
+
+The same CLI and MCP calls return a single PNG. It accepts two to eight
+zero-based indices from the frozen render. Tiles appear in request order,
+including repeats. Each tile identifies its row, column, frame index and exact
+decoded timestamp. The response includes the output frame rate, tile dimensions,
+render revision and source hashes. Two frames appear side by side. Larger
+requests use two rows. Tiles preserve aspect ratio and fit within 512 pixels
+per axis for two frames, 384 for three or four, and 256 for five to eight.
+Small images keep their original dimensions. Use `review-frame` to inspect a
+detail at up to 768 pixels per axis.
+
 For original footage, use `kind: "frame"` with an asset ID and source
 `atMs`. That preview reports the requested source seek. Use `storyboard`
 with a storyboard job ID, `contact-sheet` with a render job ID, or
@@ -150,7 +168,9 @@ minimized sharing boundary applies to the completed destination.
 destination and `{"schemaVersion":1,"atMs":[1000,2500]}`. It extracts up to
 eight creator-selected frames from the verified SDR review video, verifies
 their decoded timestamps and writes PNGs with a manifest in request order.
-Send neighboring times together to share a decode pass. Duplicate frame
+Send the times in one request. Neighboring frames share a decode pass, and
+more widely spaced frames can share one when they seek to the same keyframe.
+Duplicate frame
 selections, unknown timing and changed artifacts are refused. These images
 are scaled review previews; their appearance can differ from an HDR master.
 The caller selects the moments; the tool does not rank thumbnails.

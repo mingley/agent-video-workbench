@@ -1436,6 +1436,39 @@
         },
         {
           "additionalProperties": false,
+          "description": "Compare 2..8 exact output frames in one image, in the caller's order.",
+          "properties": {
+            "frameIndices": {
+              "items": {
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 8,
+              "minItems": 2,
+              "type": "array"
+            },
+            "jobId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "review-strip",
+              "type": "string"
+            },
+            "project": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "project",
+            "jobId",
+            "frameIndices"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "properties": {
             "jobId": {
               "type": "string"
