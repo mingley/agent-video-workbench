@@ -10,6 +10,7 @@ name = "avw"
 path = "src/main.rs"
 
 [dependencies]
+adler2 = "2"
 agentcut-core = { git = "https://github.com/wuwangzhang1216/agentcut", rev = "20ecdffc9d770bc280b294ee00414cafe4ce36ed" }
 agentcut-render = { git = "https://github.com/wuwangzhang1216/agentcut", rev = "20ecdffc9d770bc280b294ee00414cafe4ce36ed" }
 clap = { version = "4", features = ["derive"] }

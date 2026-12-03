@@ -1,5 +1,31 @@
 # Implementation and qualification
 
+## Listening to the finished edit on main
+
+`review-audio` auditions one to eight ranges from a verified master as one WAV.
+A single range spanning an edit point lets an agent listen to the outgoing
+and incoming sound in context. This follows the playback workflow of previewing
+before and after an edit. Each range also identifies its exact samples in the
+master and in the WAV. [CLI and MCP example](creator-agent-toolkit.md#send-evidence-to-an-agent) ·
+[Premiere Play Around](https://helpx.adobe.com/premiere/desktop/render-and-export/render-sequences-for-playback/play-clips-with-preroll-and-postroll.html)
+
+In a generated AAC test, a late seek with one second of preroll produced the
+expected timestamps but different PCM samples from a decode beginning at zero.
+AVW decodes the master audio from the start once per request, then checks each
+selected packet's timestamp, sample count and checksum against the returned
+bytes. Overlapping and repeated requests share decoded samples. The media test
+compares all returned stereo samples with an independent full decode across
+a reordered cut, at both ends of the output, and after the project advances.
+[AAC priming](https://developer.apple.com/documentation/quicktime-file-format/background_aac_encoding) ·
+[Generated-media test](../evaluation/mcp_media_smoke.mjs)
+
+On a generated 60-second, 48 kHz stereo edit, eight 250 ms excerpts took a
+median of **490 ms as separate CLI calls** and **106 ms batched** across nine
+alternating pairs on Linux x86_64 with FFmpeg 8.0.1. Every PCM sample matched
+the same slice of a full master decode. Timings include process startup, file
+verification and JSON transfer. The last excerpt on the timeline started at
+58.943 seconds. [Reproduce the benchmark](../evaluation/review_audio_performance.py)
+
 ## Comparing exact edited frames on main
 
 `review-strip` returns two to eight selected output frames in one PNG, with

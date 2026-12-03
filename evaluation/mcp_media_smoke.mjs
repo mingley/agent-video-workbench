@@ -1,6 +1,7 @@
 // Exercise model-visible image/audio blocks with the official MCP SDK and
 // generated media. A host still decides whether its model can use the blocks.
 import { createHash } from 'node:crypto';
+import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,7 +25,7 @@ function run(program, args, options = {}) {
   return result.stdout;
 }
 run(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=10:d=4',
-  '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=4', '-c:v', 'libx264',
+  '-f', 'lavfi', '-i', 'aevalsrc=0.25*sin(2*PI*(313*t+93*t*t))|0.20*sin(2*PI*(887*t-55*t*t)):s=48000:d=4', '-c:v', 'libx264',
   '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-x264-params', 'colorprim=bt709:transfer=bt709:colormatrix=bt709',
   '-color_primaries', 'bt709', '-color_trc', 'bt709',
   '-colorspace', 'bt709', '-color_range', 'tv', '-c:a', 'aac', '-shortest', source]);
@@ -89,8 +90,9 @@ try {
     throw new Error('MCP image bytes are not a decodable PNG');
   }
   await avwCall({ command: 'assemble', project: 'project', expectedRevision: 1, key: 'assemble-source',
-    edit: { outputId: 'natural', name: 'Natural', cuts: [
-      { id: 'cut', assetId: 'source', startMs: 0, endMs: 4000 },
+    edit: { outputId: 'natural', name: 'Natural', allowReorder: true, cuts: [
+      { id: 'outgoing', assetId: 'source', startMs: 2000, endMs: 4000 },
+      { id: 'incoming', assetId: 'source', startMs: 0, endMs: 2000 },
     ] } });
   const render = await avwCall({ command: 'render-start', project: 'project', sequence: 'natural',
     expectedRevision: 2, key: 'render-source', noLaunch: true });
@@ -125,6 +127,57 @@ try {
       || !same(strip.result.tiles.map(tile => tile.frameIndex), [5, 6])) {
     throw new Error('Small review strip lost the native dimensions or frame order');
   }
+  const project = await avwCall({ command: 'resume', project: 'project' });
+  await avwCall({ command: 'apply', project: 'project', batch: { schemaVersion: '1.0.0', projectId: project.projectId,
+    baseRevision: 2, idempotencyKey: 'newer-audio-review', operations: [
+      { id: 'rename', op: 'project.rename', params: { name: 'Newer edit' } },
+    ] } });
+  const master = await avwCall({ command: 'artifact', project: 'project', id: render.id });
+  const masterBytes = fs.readFileSync(master.path);
+  const reference = run(ffmpeg, ['-v', 'error', '-i', master.path, '-map', '0:a:0', '-c:a', 'pcm_s16le', '-f', 's16le', '-'], { encoding: null });
+  const ranges = [[3533, 251], [1875, 250], [0, 1], [1951, 61], [3533, 251], [3999, 1]]
+    .map(([startMs, durationMs]) => ({ startMs, durationMs }));
+  const mixRequest = { kind: 'review-audio', project: 'project', jobId: render.id, ranges };
+  const mix = await call('avw-media', mixRequest);
+  await assertParity(mixRequest, mix);
+  const meta = mix.result;
+  const block = mix.response.content.find(item => item.type === 'audio');
+  const mixWav = Buffer.from(block.data, 'base64');
+  assert.equal(block.mimeType, 'audio/wav');
+  assert.equal(meta.kind, 'review-audio');
+  assert.equal(meta.jobId, render.id);
+  assert.equal(meta.artifactId, review.result.artifactId);
+  assert.equal(meta.revision, 2);
+  assert.equal(meta.sequenceId, 'natural');
+  assert.deepEqual(meta.source, { role: 'master', sha256: sha(masterBytes) });
+  assert.deepEqual([meta.sampleRateHz, meta.channels, meta.bytes, meta.sha256], [48000, 2, mixWav.length, sha(mixWav)]);
+  assert.deepEqual([mixWav.readUInt32LE(24), mixWav.readUInt16LE(22), mixWav.readUInt16LE(34)], [48000, 2, 16]);
+  const pieces = [];
+  let offset = 0;
+  for (const [i, range] of ranges.entries()) {
+    const first = range.startMs * 48;
+    const count = range.durationMs * 48;
+    assert.deepEqual(meta.ranges[i], { ...range, masterStartSample: first, masterEndSample: first + count,
+      wavStartSample: offset, sampleCount: count });
+    pieces.push(reference.subarray(first * 4, (first + count) * 4));
+    offset += count;
+  }
+  assert.equal(meta.sampleCount, offset);
+  assert.equal(mixWav.readUInt32LE(40), offset * 4);
+  assert.ok(mixWav.subarray(44).equals(Buffer.concat(pieces)), 'PCM differs from full sequential master decode');
+  const full = await call('avw-media', { ...mixRequest, ranges: [{ startMs: 0, durationMs: 4000 }, { startMs: 3000, durationMs: 1000 }] });
+  assert.equal(full.result.sampleCount, 5 * 48000);
+  for (const rejectedRanges of [[], [{ startMs: 3999, durationMs: 2 }], [{ startMs: 0, durationMs: 0 }],
+    [{ startMs: 0, durationMs: 3000 }, { startMs: 0, durationMs: 2001 }], Array(9).fill({ startMs: 0, durationMs: 1 })]) {
+    const rejected = await call('avw-media', { ...mixRequest, ranges: rejectedRanges }, false);
+    assert.ok(rejected.response.content.every(c => c.type !== 'audio'));
+  }
+  try {
+    fs.writeFileSync(master.path, 'changed render');
+    const rejected = await call('avw-media', mixRequest, false);
+    assert.match(rejected.result.message, /bytes changed/);
+    assert.ok(rejected.response.content.every(c => c.type !== 'audio'));
+  } finally { fs.writeFileSync(master.path, masterBytes); }
   const audioRequest = { kind: 'audio-proxy', project: 'project', jobId: proxy.id, startMs: 250, durationMs: 1000 };
   const audio = await call('avw-media', audioRequest);
   await assertParity(audioRequest, audio);
@@ -171,7 +224,8 @@ try {
   if (sha(fs.readFileSync(source)) !== original) throw new Error('Original source was changed');
   fs.writeFileSync(path.join(root, 'summary.json'), JSON.stringify({ passed: true, officialMcpSdk: true,
     imageAndAudioBlocksDecoded: true, namedJsonAndMcpParity: true, matchingErrorEnvelopes: true,
-    sourcePreviewSamples: audio.result.sampleCount,
+    sourcePreviewSamples: audio.result.sampleCount, orderedMasterAudioMatchesIndependentPcm: true,
+    audioReviewAcrossCutAndAtEdges: true, repeatedAndOverlappingExcerptsVerified: true, changedMasterRejected: true,
     requestedSourceIntervalMs: [1250, 2250], verifiedContactSheet: true, verifiedEditedFrame: true, alteredProxyRejected: true,
     arbitraryPathRejected: true, sourceUnchanged: true,
     limitation: 'Client/model image and audio modality support is host dependent.' }, null, 2));

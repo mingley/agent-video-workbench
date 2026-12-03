@@ -7,7 +7,7 @@ use agentcut_render::FfmpegBackend;
 use serde_json::Value;
 use std::{
     fs::File,
-    io::{BufRead, BufReader, Read},
+    io::{BufReader, Read},
     path::Path,
     process::Command,
     time::Duration,
@@ -242,111 +242,32 @@ fn read_audit(path: &Path, tolerance: i128, control: &mut dyn Control) -> Result
     {
         return Err(invalid("audit reached its size limit and may be truncated"));
     }
-    let mut reader = BufReader::new(file.take(MAX_AUDIT_BYTES + 1));
-    let mut line = String::new();
-    let mut bytes = 0_u64;
-    let mut headers = [false; 5];
     let mut first = None;
-    let mut previous = None;
     let mut samples = 0_i128;
-    let mut records = 0_u64;
-
-    loop {
-        line.clear();
-        let count = reader
-            .read_line(&mut line)
-            .map_err(|_| invalid("cannot read audit"))?;
-        if count == 0 {
-            break;
-        }
-        bytes = bytes
-            .checked_add(u64::try_from(count).map_err(|_| invalid("audit size overflow"))?)
-            .ok_or_else(|| invalid("audit size overflow"))?;
-        if bytes >= MAX_AUDIT_BYTES - AUDIT_STOP_MARGIN
-            || line.len() > 4096
-            || !line.ends_with('\n')
-        {
-            return Err(invalid("audit is too large or incomplete"));
-        }
-        let row = line.trim();
-        if row.starts_with('#') {
-            let expected = [
-                "#tb 0: 1/16000",
-                "#media_type 0: audio",
-                "#codec_id 0: pcm_s16le",
-                "#sample_rate 0: 16000",
-                "#channel_layout_name 0: mono",
-            ];
-            if let Some(index) = expected.iter().position(|header| *header == row) {
-                if headers[index] || records != 0 {
-                    return Err(invalid("duplicate or late audit header"));
-                }
-                headers[index] = true;
-            } else if row.starts_with("#tb ")
-                || row.starts_with("#media_type ")
-                || row.starts_with("#codec_id ")
-                || row.starts_with("#sample_rate ")
-                || row.starts_with("#channel_layout_name ")
-            {
-                return Err(invalid("unexpected audit stream or format"));
+    crate::pcm::packets(
+        BufReader::new(file.take(MAX_AUDIT_BYTES + 1)),
+        crate::pcm::Format::MONO_16K,
+        MAX_AUDIT_BYTES - AUDIT_STOP_MARGIN,
+        control,
+        |pts, duration, _checksum| {
+            let origin = *first.get_or_insert(pts);
+            let expected = origin
+                .checked_add(samples)
+                .ok_or_else(|| invalid("audit PTS overflow"))?;
+            let difference = pts
+                .checked_sub(expected)
+                .ok_or_else(|| invalid("audit PTS overflow"))?;
+            if difference < -tolerance || difference > tolerance {
+                return Err(invalid(
+                    "source audio contains a gap, overlap, or clock drift",
+                ));
             }
-            continue;
-        }
-        if !headers.iter().all(|seen| *seen) {
-            return Err(invalid("incomplete audit headers"));
-        }
-        let fields: Vec<_> = row.split(',').map(str::trim).collect();
-        if fields.len() != 6 || fields[0] != "0" {
-            return Err(invalid("invalid audit packet"));
-        }
-        let dts: i128 = fields[1]
-            .parse()
-            .map_err(|_| invalid("invalid audit DTS"))?;
-        let pts: i128 = fields[2]
-            .parse()
-            .map_err(|_| invalid("invalid audit PTS"))?;
-        let duration: i128 = fields[3]
-            .parse()
-            .map_err(|_| invalid("invalid audit duration"))?;
-        let size: i128 = fields[4]
-            .parse()
-            .map_err(|_| invalid("invalid audit packet size"))?;
-        let checksum = fields[5]
-            .strip_prefix("0x")
-            .filter(|s| s.len() == 8)
-            .ok_or_else(|| invalid("invalid audit checksum"))?;
-        if u32::from_str_radix(checksum, 16).is_err()
-            || dts != pts
-            || duration <= 0
-            || duration.checked_mul(2) != Some(size)
-            || previous.is_some_and(|last| pts <= last)
-        {
-            return Err(invalid("invalid audit packet"));
-        }
-        let origin = *first.get_or_insert(pts);
-        let expected = origin
-            .checked_add(samples)
-            .ok_or_else(|| invalid("audit PTS overflow"))?;
-        let difference = pts
-            .checked_sub(expected)
-            .ok_or_else(|| invalid("audit PTS overflow"))?;
-        if difference < -tolerance || difference > tolerance {
-            return Err(invalid(
-                "source audio contains a gap, overlap, or clock drift",
-            ));
-        }
-        samples = samples
-            .checked_add(duration)
-            .ok_or_else(|| invalid("audio sample count overflow"))?;
-        previous = Some(pts);
-        records = records
-            .checked_add(1)
-            .ok_or_else(|| invalid("audit record count overflow"))?;
-        if records.is_multiple_of(1024) {
-            control.check()?;
-        }
-    }
-    control.check()?;
+            samples = samples
+                .checked_add(duration)
+                .ok_or_else(|| invalid("audio sample count overflow"))?;
+            Ok(())
+        },
+    )?;
     Ok(Audit {
         first_pts: first.ok_or_else(|| invalid("audit has no audio packets"))?,
         samples,

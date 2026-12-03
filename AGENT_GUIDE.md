@@ -173,6 +173,9 @@ there. Inspect JSON `ok` and job states; a PID is not completion.
     frozen revision. To compare the frames before and after a cut in one image,
     send `{"kind":"review-strip","project":"project","jobId":"<render job ID>","frameIndices":[29,30]}`.
     Use two to eight zero-based frozen output indices in the desired viewing order.
+    To hear a cut at 2 seconds, send `{"kind":"review-audio","project":"project","jobId":"<render job ID>","ranges":[{"startMs":1750,"durationMs":500}]}`.
+    To compare cuts, include up to eight output ranges totaling five seconds. The
+    WAV contains the finished mix in request order with each range's sample offsets.
     Use `thumbnail-candidates` to save up to eight output frames
     in one request. `batch-delivery` packages per-output briefs, results and
     caller-authored metadata while retaining successful siblings.

@@ -111,7 +111,7 @@ unreviewed risks and commits intent with the sequence atomically. Preflight's
 | `transcript-search` | Matching source cues, or opt-in literal matches across adjacent cues, with `nextOffset` |
 | `source-evidence`, `prepare-highlights` | Revision-pinned source windows and reviewable, externally proposed clip plans |
 | `provider-search`, `provider-search-results` | Explicitly queue and validate configured provider moment-search proposals |
-| `agent-media` | Source frames, sheets or proxy audio, one exact edited `review-frame`, or an ordered `review-strip` of 2–8 output frames. [Media requests](creator-agent-toolkit.md#send-evidence-to-an-agent) |
+| `agent-media` | Source frames, sheets or proxy audio. For finished edits, use `review-frame`, `review-strip` or `review-audio` to inspect images or hear the master mix. [Media requests](creator-agent-toolkit.md#send-evidence-to-an-agent) |
 | `preview-word-alignment`, `accept-word-alignment`, `word-alignment` | Validate, review and retrieve caller-supplied source-word timing |
 | `translation-context`, `plan-translation` | Review supplied caption translations and prepare a provenance-bound variant |
 | `suggest-reframe` | Review an editable crop path from caller-supplied subject observations |

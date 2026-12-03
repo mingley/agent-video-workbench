@@ -6,7 +6,7 @@ use nix::{
 };
 use std::{
     collections::VecDeque,
-    io::Read,
+    io::{Read, Write},
     os::unix::process::CommandExt,
     process::{Command, Stdio},
     sync::mpsc::{self, RecvTimeoutError},
@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const LOG_LIMIT: usize = 64 * 1024;
+pub(crate) const LOG_LIMIT: usize = 64 * 1024;
 const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 
 pub trait Control {
@@ -46,17 +46,15 @@ fn capture(mut pipe: impl Read, tail: bool) -> std::io::Result<(Vec<u8>, bool)> 
         if count == 0 {
             break;
         }
-        for &byte in &buffer[..count] {
-            if bytes.len() == limit {
-                exceeded = true;
-                if tail {
-                    bytes.pop_front();
-                } else {
-                    continue;
-                }
+        let available = limit - bytes.len();
+        if count > available {
+            exceeded = true;
+            if tail {
+                bytes.drain(..count - available);
             }
-            bytes.push_back(byte);
         }
+        let keep = if tail { count } else { count.min(available) };
+        bytes.write_all(&buffer[..keep])?;
     }
     Ok((bytes.into(), exceeded))
 }
@@ -154,4 +152,26 @@ pub fn run(command: &mut Command, timeout: Duration, control: &mut dyn Control) 
         ));
     }
     Ok(Output { stdout, stderr })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunked_capture_preserves_prefix_tail_and_limit_signals() {
+        let data: Vec<u8> = (0..OUTPUT_LIMIT + 4293).map(|i| (i % 251) as u8).collect();
+        for (tail, limit) in [(false, OUTPUT_LIMIT), (true, LOG_LIMIT)] {
+            for size in [0, 15, limit - 1, limit, limit + 1, data.len()] {
+                let (actual, exceeded) = capture(&data[..size], tail).unwrap();
+                let expected = if tail {
+                    &data[size.saturating_sub(limit)..size]
+                } else {
+                    &data[..size.min(limit)]
+                };
+                assert_eq!(actual.as_slice(), expected);
+                assert_eq!(exceeded, size > limit);
+            }
+        }
+    }
 }

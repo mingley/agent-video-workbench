@@ -47,6 +47,13 @@ pub enum MediaRequest {
         #[schemars(length(min = 2, max = 8), inner(range(min = 0)))]
         frame_indices: Vec<i64>,
     },
+    /// Audition 1 to 8 ordered excerpts from the rendered master, totaling up to 5 seconds.
+    ReviewAudio {
+        project: PathBuf,
+        job_id: String,
+        #[schemars(length(min = 1, max = 8))]
+        ranges: Vec<crate::review_audio::AudioRange>,
+    },
     ContactSheet {
         project: PathBuf,
         job_id: String,
@@ -176,45 +183,19 @@ fn proxy_attachment(artifact: &Value) -> Result<&Value> {
     Ok(file)
 }
 
-// Return a conventional, seekable 16-bit mono WAV header for bounded PCM.
-fn pcm_wav(pcm: &[u8]) -> Result<Vec<u8>> {
-    if pcm.is_empty() || !pcm.len().is_multiple_of(2) {
-        return Err(invalid("source proxy produced no complete audio samples"));
-    }
-    let size = u32::try_from(pcm.len()).map_err(|_| invalid("audio excerpt is too large"))?;
-    let riff = size
-        .checked_add(36)
-        .ok_or_else(|| invalid("audio excerpt is too large"))?;
-    let mut wav = Vec::with_capacity(pcm.len() + 44);
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&riff.to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16_u32.to_le_bytes());
-    wav.extend_from_slice(&1_u16.to_le_bytes());
-    wav.extend_from_slice(&1_u16.to_le_bytes());
-    wav.extend_from_slice(&16_000_u32.to_le_bytes());
-    wav.extend_from_slice(&32_000_u32.to_le_bytes());
-    wav.extend_from_slice(&2_u16.to_le_bytes());
-    wav.extend_from_slice(&16_u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&size.to_le_bytes());
-    wav.extend_from_slice(pcm);
-    Ok(wav)
-}
-
-fn edited_image(
+fn edited_media(
     service: &Service,
     project: &Path,
+    content_type: &str,
     extract: impl FnOnce(&Path) -> Result<(Value, Vec<u8>)>,
 ) -> Result<(Value, Value)> {
     if service.root.is_none() {
         return Err(invalid("MCP media requires an authorized workspace"));
     }
-    let (metadata, png) = extract(&service.path(project)?)?;
-    Ok((
-        metadata,
-        json!({"type":"image","mimeType":"image/png","data":base64(&png)}),
-    ))
+    let (metadata, bytes) = extract(&service.path(project)?)?;
+    let content =
+        json!({"type":content_type,"mimeType":metadata["mimeType"],"data":base64(&bytes)});
+    Ok((metadata, content))
 }
 
 pub fn media_request(
@@ -222,6 +203,14 @@ pub fn media_request(
     request: MediaRequest,
     protocol: &str,
 ) -> Result<(Value, Value)> {
+    if protocol == "2024-11-05"
+        && matches!(
+            request,
+            MediaRequest::AudioProxy { .. } | MediaRequest::ReviewAudio { .. }
+        )
+    {
+        return Err(invalid("audio content requires MCP 2025-03-26 or later"));
+    }
     match request {
         MediaRequest::Frame {
             project,
@@ -249,15 +238,22 @@ pub fn media_request(
             project,
             job_id,
             at_ms,
-        } => edited_image(service, &project, |root| {
+        } => edited_media(service, &project, "image", |root| {
             crate::thumbnails::review_frame(root, &job_id, at_ms, &service.backend)
         }),
         MediaRequest::ReviewStrip {
             project,
             job_id,
             frame_indices,
-        } => edited_image(service, &project, |root| {
+        } => edited_media(service, &project, "image", |root| {
             crate::thumbnails::review_strip(root, &job_id, &frame_indices, &service.backend)
+        }),
+        MediaRequest::ReviewAudio {
+            project,
+            job_id,
+            ranges,
+        } => edited_media(service, &project, "audio", |root| {
+            crate::review_audio::review(root, &job_id, &ranges, &service.backend)
         }),
         MediaRequest::ContactSheet { project, job_id } => {
             let report = service.execute(Request::Artifact {
@@ -326,11 +322,6 @@ pub fn media_request(
             start_ms,
             duration_ms,
         } => {
-            if protocol == "2024-11-05" {
-                return Err(invalid(
-                    "audio content requires MCP 2025-03-26 or later; use the verified proxy artifact path on older clients",
-                ));
-            }
             if duration_ms == 0 || duration_ms > MAX_AUDIO_MS {
                 return Err(invalid("audio duration must be 1..15000 ms"));
             }
@@ -437,7 +428,7 @@ pub fn media_request(
             {
                 return Err(invalid("source proxy changed during audio extraction"));
             }
-            let wav = pcm_wav(&pcm)?;
+            let wav = crate::pcm::wav(&pcm, crate::pcm::Format::MONO_16K)?;
             let sha = format!("{:x}", Sha256::digest(&wav));
             let metadata = json!({"kind":"audio-proxy","jobId":job_id,"assetId":asset_id,
                 "sourceSha256":report["sourceSha256"],"proxySha256":proxy_sha,"sha256":sha,
@@ -521,7 +512,7 @@ pub fn serve(service: &Service, reader: &mut impl BufRead, writer: &mut impl Wri
                 "tools/list" => Some(reply(
                     id.as_ref().unwrap_or(&null),
                     json!({"tools":[{"name":"avw","description":"Persistent video editing, source inspection, transcripts, revision history, background render jobs and verified artifacts. Call agent-guide for the complete workflow.","inputSchema":tool_schema()},
-                    {"name":"avw-media","description":"Receive a source frame, an exact edited frame from a verified render, a storyboard or a contact sheet as PNG, or a short excerpt from a verified source-proxy job as WAV. Use review-frame with a render job ID and output milliseconds, or review-strip with 2..8 output frame indices to compare moments in one image.","inputSchema":media_tool_schema()}]}),
+                    {"name":"avw-media","description":"Inspect source frames, storyboards and contact sheets as PNG or listen to source proxies as WAV. For a completed render, use review-frame at an output millisecond, review-strip with 2 to 8 output frame indices, or review-audio with 1 to 8 output ranges to audition the finished mix as one WAV.","inputSchema":media_tool_schema()}]}),
                 )),
                 "tools/call" => {
                     let arguments = serde_json::to_vec(&message["params"]["arguments"])?;
@@ -608,7 +599,7 @@ mod tests {
 
     #[test]
     fn wav_header_describes_exact_returned_pcm_samples() {
-        let wav = pcm_wav(&[1, 0, 2, 0]).unwrap();
+        let wav = crate::pcm::wav(&[1, 0, 2, 0], crate::pcm::Format::MONO_16K).unwrap();
         assert_eq!(&wav[..4], b"RIFF");
         assert_eq!(u32::from_le_bytes(wav[4..8].try_into().unwrap()), 40);
         assert_eq!(&wav[8..12], b"WAVE");
@@ -616,7 +607,7 @@ mod tests {
         assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 16_000);
         assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 4);
         assert_eq!(&wav[44..], &[1, 0, 2, 0]);
-        assert!(pcm_wav(&[]).is_err());
-        assert!(pcm_wav(&[1]).is_err());
+        assert!(crate::pcm::wav(&[], crate::pcm::Format::MONO_16K).is_err());
+        assert!(crate::pcm::wav(&[1], crate::pcm::Format::MONO_16K).is_err());
     }
 }

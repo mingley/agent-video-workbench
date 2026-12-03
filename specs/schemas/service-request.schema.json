@@ -166,6 +166,27 @@
       ],
       "type": "object"
     },
+    "AudioRange": {
+      "additionalProperties": false,
+      "properties": {
+        "durationMs": {
+          "format": "uint32",
+          "maximum": 5000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "startMs": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "startMs",
+        "durationMs"
+      ],
+      "type": "object"
+    },
     "BatchBrief": {
       "additionalProperties": false,
       "properties": {
@@ -1464,6 +1485,37 @@
             "project",
             "jobId",
             "frameIndices"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Audition 1 to 8 ordered excerpts from the rendered master, totaling up to 5 seconds.",
+          "properties": {
+            "jobId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "review-audio",
+              "type": "string"
+            },
+            "project": {
+              "type": "string"
+            },
+            "ranges": {
+              "items": {
+                "$ref": "#/$defs/AudioRange"
+              },
+              "maxItems": 8,
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "project",
+            "jobId",
+            "ranges"
           ],
           "type": "object"
         },

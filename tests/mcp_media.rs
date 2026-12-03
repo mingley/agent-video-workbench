@@ -219,6 +219,19 @@ fn audio_uses_only_verified_proxy_and_reports_actual_returned_samples() {
             .unwrap()
             .contains("2025-03-26")
     );
+    let old_mix = call(
+        &service,
+        "2024-11-05",
+        json!({"kind":"review-audio","project":"project",
+        "jobId":"render","ranges":[{"startMs":0,"durationMs":100}]}),
+    );
+    assert_eq!(old_mix["result"]["isError"], true);
+    assert!(
+        old_mix["result"]["structuredContent"]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("2025-03-26")
+    );
     let too_long = call(
         &service,
         "2025-11-25",

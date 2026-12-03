@@ -94,12 +94,36 @@ per axis for two frames, 384 for three or four, and 256 for five to eight.
 Small images keep their original dimensions. Use `review-frame` to inspect a
 detail at up to 768 pixels per axis.
 
+To hear a transition in the finished mix, request a range that spans its edit
+point. This example auditions half a second around 2 seconds and then half a
+second around 8 seconds. Pass this object to `avw-media` or save it as
+`audio.json` and run `avw --workspace ROOT agent-media --request audio.json`.
+
+```json
+{"kind":"review-audio","project":"project","jobId":"<render job ID>","ranges":[{"startMs":1750,"durationMs":500},{"startMs":7750,"durationMs":500}]}
+```
+
+The WAV contains signed 16-bit PCM from the verified master at its native
+mono or stereo sample rate (up to 96 kHz). Supply one to eight ranges totaling
+at most five seconds. Each range must fall within both the frozen video and
+its audio track. Ranges play back to back in request order, including repeats
+and overlaps. `masterStartSample` and exclusive `masterEndSample` locate the
+original samples. `wavStartSample` and `sampleCount` locate each excerpt in the
+returned WAV. These offsets count sample frames per channel. A single range
+across a cut preserves continuity for listening. Separate ranges have an
+intentional jump between them.
+
+Batch distant excerpts from the same render in one call. Decoding starts at
+the beginning of the audio track to preserve AAC decoder state and stops after
+the latest requested range. Later selections can therefore take longer.
+
 For original footage, use `kind: "frame"` with an asset ID and source
 `atMs`. That preview reports the requested source seek. Use `storyboard`
 with a storyboard job ID, `contact-sheet` with a render job ID, or
 `audio-proxy` with a source-proxy job ID, `startMs` and `durationMs`.
-All media requests take a project. Images are capped at 2 MiB. Audio excerpts
-are capped at 15 seconds and require MCP 2025-03-26 or later. The host
+All media requests take a project. Images are capped at 2 MiB. Source-proxy
+audio is capped at 15 seconds. Both audio tools require MCP 2025-03-26 or later
+for native audio blocks. The host
 determines whether the agent can consume image and audio blocks.
 
 ## Review and revise
