@@ -240,7 +240,7 @@ fn active_transcript<'a>(
     Ok(Some((transcript, sha)))
 }
 
-fn preview(
+pub(crate) fn preview(
     project: &Project,
     project_path: &Path,
     backend: &FfmpegBackend,
@@ -834,4 +834,135 @@ pub fn prepare(
         "items":items,"status":"proposals","interpretation":"caller-supplied",
         "guidance":"AVW validates references, not meaning or quality. Listen and watch source context, review speech boundaries, and send planRequest to plan-edit before applying any candidate."}),
     )
+}
+
+/// Reviewed transcript passages in audition order. Selected entries become a single edit.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QuoteSelects {
+    pub output_id: String,
+    pub name: String,
+    pub brief: editorial::Brief,
+    pub quotes: Vec<Quote>,
+    #[serde(default)]
+    pub color: crate::assembly::DeliveryColor,
+    #[serde(default)]
+    pub frame_rate: Option<crate::assembly::FrameRate>,
+    #[serde(default)]
+    pub allow_reorder: bool,
+    #[serde(default)]
+    pub allow_tight_cuts: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Quote {
+    pub id: String,
+    pub asset_id: String,
+    pub first_cue_id: String,
+    #[serde(default)]
+    pub last_cue_id: Option<String>,
+    pub reason: String,
+    pub selected: bool,
+}
+
+pub fn quote_selects(
+    project: &Project,
+    path: &Path,
+    backend: &FfmpegBackend,
+    expected: u64,
+    request: &QuoteSelects,
+) -> Result<Value> {
+    check_revision(project, expected)?;
+    workflow::id(&request.output_id)?;
+    if request.quotes.is_empty()
+        || request.quotes.len() > 50
+        || !(250..=5000).contains(&request.brief.context_ms)
+        || !text_valid(&request.name, 200)
+        || !text_valid(&request.brief.objective, 2000)
+    {
+        return Err(invalid(
+            "quote-selects needs a name, objective, 1..50 quotes and 250..5000 ms of context",
+        ));
+    }
+    let transcripts = workflow::transcripts(project)?;
+    let mut active = BTreeMap::new();
+    let mut ids = BTreeSet::new();
+    let mut quotes = Vec::new();
+    let mut cuts = Vec::new();
+    let mut decisions = Vec::new();
+    for q in &request.quotes {
+        workflow::id(&q.id)?;
+        if !ids.insert(&q.id) || !text_valid(&q.reason, 1000) {
+            return Err(invalid("quote IDs must be distinct and have a reason"));
+        }
+        let (_, sha, duration) = source(project, &q.asset_id)?;
+        if !active.contains_key(&q.asset_id) {
+            let transcript = active_transcript(&transcripts, &q.asset_id)?
+                .ok_or_else(|| invalid("quote has no active transcript"))?;
+            active.insert(&q.asset_id, transcript);
+        }
+        let (t, transcript_sha) = &active[&q.asset_id];
+        let cue_pos = |id: &str| {
+            t.cues
+                .iter()
+                .position(|cue| cue.id == id)
+                .ok_or_else(|| invalid("quote cue missing from active transcript"))
+        };
+        let first = cue_pos(&q.first_cue_id)?;
+        let last = cue_pos(q.last_cue_id.as_deref().unwrap_or(&q.first_cue_id))?;
+        if first > last || last - first >= 32 {
+            return Err(invalid(
+                "quote needs 1..32 consecutive cues in source order",
+            ));
+        }
+        let passage = &t.cues[first..=last];
+        let start = passage[0].start_ms;
+        let end = passage
+            .iter()
+            .map(|c| c.end_ms)
+            .max()
+            .expect("nonempty passage");
+        let context = i64::from(request.brief.context_ms);
+        let before = (start - context).max(0);
+        let after = (end + context).min(duration);
+        if start < 0 || end > duration || after - before > MAX_WINDOW_MS {
+            return Err(invalid(
+                "quote and listening context must fit the source and five-minute preview limit",
+            ));
+        }
+        quotes.push(json!({"id":q.id,"assetId":q.asset_id,"sourceSha256":sha,"transcriptSha256":transcript_sha,
+            "selected":q.selected,"reason":q.reason,"startMs":start,"endMs":end,"cues":passage,
+            "previewRequest":preview(project,path,backend,&q.asset_id,before,after)?}));
+        if q.selected {
+            cuts.push(workflow::Cut {
+                id: q.id.clone(),
+                asset_id: q.asset_id.clone(),
+                start_ms: start,
+                end_ms: end,
+            });
+            decisions.push(editorial::Decision {
+                cut_id: q.id.clone(),
+                reason: q.reason.clone(),
+                reviews: Vec::new(),
+            });
+        }
+    }
+    let plan = if cuts.is_empty() {
+        Value::Null
+    } else {
+        let edit = crate::assembly::Assemble {
+            output_id: request.output_id.clone(),
+            name: request.name.clone(),
+            cuts,
+            color: request.color,
+            quality: Default::default(),
+            frame_rate: request.frame_rate,
+            allow_reorder: request.allow_reorder,
+            allow_tight_cuts: request.allow_tight_cuts,
+        };
+        json!({"command":"plan-edit","project":path,"expectedRevision":expected,
+            "plan":editorial::EditPlan{edit,brief:request.brief.clone(),decisions}})
+    };
+    Ok(json!({"revision":expected,"quotes":quotes,"planRequest":plan}))
 }

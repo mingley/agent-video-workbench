@@ -7,6 +7,7 @@ pub mod audio_cleanup;
 pub mod chapters;
 pub mod color;
 pub mod compare;
+pub mod content_qc;
 pub mod delivery;
 pub mod delivery_batch;
 pub mod delivery_check;

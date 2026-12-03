@@ -68,6 +68,11 @@ class QualificationTests(unittest.TestCase):
         self.assertIn('duplicate-assets', PUBLISH.required_summaries('v0.5.2', 'x86_64'))
         self.assertNotIn('duplicate-assets', PUBLISH.required_summaries('v0.5.2', 'aarch64'))
 
+    def test_060_requires_editing_workflows_on_each_architecture(self):
+        for arch in ('x86_64', 'aarch64'):
+            old = PUBLISH.required_summaries('v0.5.2', arch)
+            self.assertEqual(PUBLISH.required_summaries('v0.6.0', arch), old | {'editing-workflows'})
+
     def test_asr_legacy_compatibility_must_be_exercised(self):
         required = PUBLISH.required_summaries('v0.5.2', 'aarch64')
         with tempfile.TemporaryDirectory() as directory:

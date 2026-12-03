@@ -1828,6 +1828,92 @@
       ],
       "type": "string"
     },
+    "Quote": {
+      "additionalProperties": false,
+      "properties": {
+        "assetId": {
+          "type": "string"
+        },
+        "firstCueId": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "lastCueId": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "selected": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "assetId",
+        "firstCueId",
+        "reason",
+        "selected"
+      ],
+      "type": "object"
+    },
+    "QuoteSelects": {
+      "additionalProperties": false,
+      "description": "Reviewed transcript passages in audition order. Selected entries become a single edit.",
+      "properties": {
+        "allowReorder": {
+          "default": false,
+          "type": "boolean"
+        },
+        "allowTightCuts": {
+          "default": false,
+          "type": "boolean"
+        },
+        "brief": {
+          "$ref": "#/$defs/Brief"
+        },
+        "color": {
+          "$ref": "#/$defs/DeliveryColor",
+          "default": "preserve"
+        },
+        "frameRate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameRate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "name": {
+          "type": "string"
+        },
+        "outputId": {
+          "type": "string"
+        },
+        "quotes": {
+          "items": {
+            "$ref": "#/$defs/Quote"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "outputId",
+        "name",
+        "brief",
+        "quotes"
+      ],
+      "type": "object"
+    },
     "ReframeRequest": {
       "additionalProperties": false,
       "properties": {
@@ -2317,6 +2403,43 @@
             "maxBytes",
             "width",
             "height"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "assetId": {
+              "type": "string"
+            },
+            "endMs": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "kind": {
+              "const": "screen-text",
+              "type": "string"
+            },
+            "language": {
+              "default": "eng",
+              "type": "string"
+            },
+            "sampleEveryMs": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "startMs": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "assetId",
+            "startMs",
+            "endMs",
+            "sampleEveryMs"
           ],
           "type": "object"
         },
@@ -3149,6 +3272,190 @@
         "project",
         "baselineJob",
         "candidateJob"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "quote-selects",
+          "type": "string"
+        },
+        "expectedRevision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/QuoteSelects"
+        }
+      },
+      "required": [
+        "command",
+        "project",
+        "expectedRevision",
+        "request"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "assetId": {
+          "type": "string"
+        },
+        "command": {
+          "const": "screen-text",
+          "type": "string"
+        },
+        "endMs": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "expectedRevision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "key": {
+          "type": "string"
+        },
+        "language": {
+          "default": "eng",
+          "type": "string"
+        },
+        "noLaunch": {
+          "default": false,
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        },
+        "sampleEveryMs": {
+          "default": 2000,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "startMs": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "command",
+        "project",
+        "assetId",
+        "startMs",
+        "endMs",
+        "expectedRevision",
+        "key"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "screen-search",
+          "type": "string"
+        },
+        "jobIds": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "limit": {
+          "default": 50,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "project",
+        "query"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "content-qc",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "minDurationMs": {
+          "default": 1000,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "project",
+        "id"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "const": "preview-range",
+          "type": "string"
+        },
+        "destination": {
+          "type": "string"
+        },
+        "endFrame": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "expectedRevision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "project": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "string"
+        },
+        "startFrame": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "command",
+        "project",
+        "sequence",
+        "destination",
+        "expectedRevision",
+        "startFrame",
+        "endFrame"
       ],
       "type": "object"
     },
@@ -4435,6 +4742,12 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "formatFromSequence": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "id": {
           "type": "string"

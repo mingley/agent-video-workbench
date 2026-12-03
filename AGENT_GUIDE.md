@@ -229,6 +229,14 @@ compositing/grading/captions/transitions, complex script shaping and other platf
 support matrix. Source coverage is a temporal guarantee; inspect crops,
 occlusion, speech, captions and actual appearance before approving a result.
 
+
+For a local revision, use `preview-range` with the current revision and a
+half-open output frame range. It writes a verified MP4 to a new destination.
+`screen-text` and `screen-search` find text in source pixels. `quote-selects`
+returns audition requests for transcript passages and a single ordered
+`plan-edit` request. Use `content-qc` on a finished render for timestamped
+black, freeze and silence candidates. [Request examples](docs/editing-workflows.md)
+
 ## Browse large sources within media budgets (0.5.0)
 
 Use `source-storyboard` jobs for cached pages of sampled frames and active

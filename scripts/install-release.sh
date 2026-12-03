@@ -4,7 +4,14 @@ if [[ $# -lt 1 || $# -gt 2 ]]; then
   echo 'Usage: scripts/install-release.sh NEW_BIN_DIRECTORY [VERSION]' >&2
   exit 2
 fi
-version=${2:-0.5.2}
+# A source checkout can be ahead of the published binaries. Its release
+# request records the version recommended by the checked-in installation guide.
+repo=$(cd "$(dirname "$0")/.." && pwd)
+if [[ $# == 1 && -f "$repo/Cargo.toml" && -f "$repo/.github/release-request.json" ]]; then
+  current_tag=$(awk -F '"' '$2 == "tag" {print $4}' "$repo/.github/release-request.json")
+  set -- "$1" "${current_tag#v}"
+fi
+version=${2:-0.6.0}
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$(uname -s)" != Linux ]]; then
   echo 'Choose a stable version and a supported Linux host' >&2
   exit 2

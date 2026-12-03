@@ -49,6 +49,14 @@ jobs:
           scripts/package.sh "$RUNNER_TEMP/release"
       - name: Checksum-verified FFmpeg runtime
         run: scripts/setup-media.sh "$RUNNER_TEMP/tools"
+      - name: Verify edited previews, source OCR, quote selection, content checks and OTIO
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng python3-venv
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/otio"
+          "$RUNNER_TEMP/otio/bin/pip" install --only-binary=:all: --no-deps OpenTimelineIO==0.18.1
+          media="$RUNNER_TEMP/tools/ffmpeg8/linux"
+          "$RUNNER_TEMP/otio/bin/python" evaluation/editing_workflows_smoke.py --avw target/release/avw --ffmpeg "$media/ffmpeg" --ffprobe "$media/ffprobe" --font /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf --output "$RUNNER_TEMP/editing-workflows"
       - name: Install 0.5.1 baseline for compatibility and comparison
         run: scripts/install-release.sh "$RUNNER_TEMP/baseline" 0.5.1
       - name: Application, media and worker qualification
@@ -128,6 +136,7 @@ jobs:
           path: |
             ${{ runner.temp }}/release/*.tar.gz
             ${{ runner.temp }}/release/SHA256SUMS
+            ${{ runner.temp }}/editing-workflows/summary.json
             ${{ runner.temp }}/application/summary.json
             ${{ runner.temp }}/source-views/summary.json
             ${{ runner.temp }}/asr-cache/summary.json

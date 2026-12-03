@@ -218,6 +218,81 @@ enum Action {
         #[arg(long, default_value_t = 0)]
         priority: i32,
     },
+    /// Export editable cuts and synchronized audio as an OpenTimelineIO document.
+    InterchangeExport {
+        project: PathBuf,
+        sequence: String,
+    },
+    /// Import an OTIO document as a new sequence using already managed media.
+    InterchangeImport {
+        project: PathBuf,
+        id: String,
+        #[arg(long)]
+        document: PathBuf,
+        #[arg(long)]
+        expected_revision: u64,
+        #[arg(long)]
+        key: String,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        format_from_sequence: Option<String>,
+    },
+    /// Assemble selected transcript passages into a single editable plan.
+    QuoteSelects {
+        project: PathBuf,
+        #[arg(long)]
+        expected_revision: u64,
+        #[arg(long)]
+        request: PathBuf,
+    },
+    /// Find a literal phrase in completed on-screen text indexes.
+    ScreenSearch {
+        project: PathBuf,
+        query: String,
+        #[arg(long, value_delimiter = ',')]
+        job_ids: Vec<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+    },
+    /// Locate black, frozen and silent sections of a verified render.
+    ContentQc {
+        project: PathBuf,
+        id: String,
+        #[arg(long, default_value_t = 1000)]
+        min_duration_ms: u32,
+    },
+    /// Render the half-open output frame range to a new MP4.
+    PreviewRange {
+        project: PathBuf,
+        sequence: String,
+        destination: PathBuf,
+        #[arg(long)]
+        expected_revision: u64,
+        #[arg(long)]
+        start_frame: i64,
+        #[arg(long)]
+        end_frame: i64,
+    },
+    /// Queue timestamped on-screen text recognition for a bounded source window.
+    ScreenText {
+        project: PathBuf,
+        asset_id: String,
+        #[arg(long)]
+        start_ms: i64,
+        #[arg(long)]
+        end_ms: i64,
+        #[arg(long, default_value_t = 2000)]
+        sample_every_ms: u32,
+        #[arg(long, default_value = "eng")]
+        language: String,
+        #[arg(long)]
+        expected_revision: u64,
+        #[arg(long)]
+        key: String,
+        #[arg(long)]
+        no_launch: bool,
+    },
     SourceEvidence {
         project: PathBuf,
         #[arg(long)]
@@ -729,6 +804,32 @@ fn execute(cli: Cli) -> Result<Value> {
             key,
             no_launch,
             priority,
+        },
+        Action::InterchangeImport {
+            project,
+            id,
+            document,
+            expected_revision,
+            key,
+            dry_run,
+            format_from_sequence,
+        } => Request::InterchangeImport {
+            project,
+            id,
+            document: agent_video_workbench::json::read(&document)?,
+            expected_revision,
+            key,
+            dry_run,
+            format_from_sequence,
+        },
+        Action::QuoteSelects {
+            project,
+            expected_revision,
+            request,
+        } => Request::QuoteSelects {
+            project,
+            expected_revision,
+            request: agent_video_workbench::json::read(&request)?,
         },
         Action::SourceEvidence {
             project,

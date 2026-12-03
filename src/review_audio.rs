@@ -45,7 +45,7 @@ fn validate(ranges: &[AudioRange]) -> Result<()> {
     Ok(())
 }
 
-fn master_format(verification: &Value) -> Result<(pcm::Format, u64)> {
+pub(crate) fn master_format(verification: &Value) -> Result<(pcm::Format, u64)> {
     let streams = verification["probe"]["streams"]
         .as_array()
         .ok_or_else(|| invalid("master stream verification is unavailable"))?;

@@ -1,4 +1,4 @@
-# Develop Agent Video Workbench 0.5.2
+# Develop Agent Video Workbench 0.6.0
 
 The Rust application provides durable local projects, a typed CLI/JSON API,
 MCP stdio, source inspection, optional local transcription, captioned named
@@ -240,6 +240,23 @@ Transfer tests explicitly enable local development HTTP; production configuratio
 requires HTTPS and operator-approved hosts. Analysis provider fixtures are generated
 executables and do not supply a semantic model. Local model/hour checks remain
 separate from native CI; do not claim arbitrary camera/language/host support.
+
+The 0.6.0 editing workflow check uses Tesseract 5 with English trained data
+and the OpenTimelineIO 0.18.1 Python wheel. The test exercises the CLI and
+request service with generated footage, a reference-library save and a
+fresh project copy. Run it with the same media, font and output arguments
+as the application smoke test.
+
+```sh
+python3 evaluation/editing_workflows_smoke.py --avw target/release/avw \
+  --ffmpeg /path/to/ffmpeg --ffprobe /path/to/ffprobe \
+  --font /path/to/font.ttf --output /path/to/new-workflow-run
+```
+
+Pass `--benchmark` for three interleaved five-second section previews and
+full two-minute exports. For the native Kdenlive 24.12 CLI trial, install the
+`otio-kdenlive-adapter==0.0.3` Python wheel alongside OpenTimelineIO and pass
+`--kdenlive /usr/bin/kdenlive`. This also requires `dbus-run-session`.
 
 ## Publish qualified artifacts
 

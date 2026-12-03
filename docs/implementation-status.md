@@ -1,5 +1,21 @@
 # Implementation and qualification
 
+## Editing workflows in 0.6.0 source
+
+The generated workflow test compares independently decoded preview frames
+and audio against a full captioned export and a source-preserving assembly.
+It searches an error visible only on screen, auditions transcript cues from
+two named recordings, follows all three content-QC review requests, and
+imports an external trim after an OpenTimelineIO 0.18.1 save on a fresh project
+copy. The picture and sound tracks keep matching source ranges. A separate
+local Kdenlive 24.12.3 render exercised its legacy 0.0.3 adapter on generated
+media. Its 5.6-second render retained both tones and the silence beginning 2.6 seconds
+after the trim. On a Linux x86_64 host with FFmpeg 8.0.1, three interleaved
+runs on a generated 640×360, 30 fps, 20-cut, two-minute assembly measured a
+median 0.75 seconds for a five-second preview near the end and 10.52 seconds
+for a full export. The field trial with real editors remains open.
+[Commands and scope](editing-workflows.md) · [Generated workflow test](../evaluation/editing_workflows_smoke.py)
+
 ## Listening to the finished edit on main
 
 `review-audio` auditions one to eight ranges from a verified master as one WAV.

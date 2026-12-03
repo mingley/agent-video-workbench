@@ -38,6 +38,8 @@ def required_summaries(tag, arch):
         required.update({'asr-cache', 'asr-clock'})
         if arch == 'x86_64':
             required.add('duplicate-assets')
+    if tuple(map(int, tag[1:].split('.'))) >= (0, 6, 0):
+        required.add('editing-workflows')
     return required
 
 

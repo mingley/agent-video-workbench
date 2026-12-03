@@ -31,7 +31,7 @@ metadata = {'version':subprocess.check_output([str(root/'bin/avw'),'--version'],
             'commit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
             'rust':subprocess.check_output(['rustc','--version'],text=True).strip(),
             'platform':platform.platform(), 'externalRuntime':['FFmpeg/ffprobe 8','licensed TTF font'],
-            'optionalRuntime':['whisper.cpp v1.9.4 and checksum-verified English model']}
+            'optionalRuntime':['Tesseract 5 and installed trained data for screen-text', 'whisper.cpp v1.9.4 and checksum-verified English model']}
 (root / 'release.json').write_text(json.dumps(metadata,indent=2)+'\n')
 PY
 # Record dependency license declarations; FFmpeg/font/model assets are external.

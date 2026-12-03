@@ -1,4 +1,5 @@
 //! Cached source navigation and constrained review media. No semantic inference.
+pub mod screen_text;
 use crate::{
     Error, Result, color, media,
     process::{self, Control},

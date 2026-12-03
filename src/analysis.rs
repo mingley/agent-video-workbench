@@ -27,6 +27,7 @@ use std::{
 pub enum Task {
     Storyboard(crate::source_views::Storyboard),
     BudgetPreview(crate::source_views::BudgetPreview),
+    ScreenText(crate::source_views::screen_text::Index),
     FrameIndex {
         asset_id: String,
         start_ms: i64,
@@ -57,6 +58,7 @@ pub enum Task {
 impl Task {
     pub fn asset_id(&self) -> &str {
         match self {
+            Self::ScreenText(q) => &q.asset_id,
             Self::Storyboard(q) => &q.asset_id,
             Self::BudgetPreview(q) => &q.asset_id,
             Self::FrameIndex { asset_id, .. }
@@ -85,6 +87,7 @@ fn invalid(message: &str) -> Error {
 pub fn validate(input: &Input, project: &Project) -> Result<()> {
     let asset = project.require_asset(input.task.asset_id())?;
     match &input.task {
+        Task::ScreenText(q) => crate::source_views::screen_text::validate(q, project)?,
         Task::Storyboard(q) => crate::source_views::validate_storyboard(q, project)?,
         Task::BudgetPreview(q) => crate::source_views::validate_preview(q, project)?,
         Task::FrameIndex {
@@ -215,6 +218,15 @@ pub fn run(
                 .collect::<Vec<_>>()
         );
     }
+    let ocr = if let Task::ScreenText(q) = &input.task {
+        let (dir, engine) = crate::source_views::screen_text::engine(&q.language, &mut control)?;
+        identity["ocr"] = engine;
+        identity["sourceMetadata"] =
+            json!({"metadata":asset.metadata,"probe":asset.extensions.get(crate::color::PROBE)});
+        Some(dir)
+    } else {
+        None
+    };
     let key = format!("{:x}", Sha256::digest(serde_json::to_vec(&identity)?));
     let final_dir = analysis_dir.join(&key);
     let manifest_path = final_dir.join("manifest.json");
@@ -263,6 +275,19 @@ pub fn run(
         let source = root.join(&asset.uri);
         let mut files = Vec::new();
         let data = match &input.task {
+            Task::ScreenText(q) => {
+                let mut data = crate::source_views::screen_text::index(
+                    q,
+                    asset,
+                    &source,
+                    &scratch,
+                    backend,
+                    ocr.as_deref().expect("OCR engine resolved"),
+                    &mut control,
+                )?;
+                data["engine"] = identity["ocr"].clone();
+                data
+            }
             Task::Storyboard(q) => {
                 let (data, attachments) = crate::source_views::storyboard(
                     q,

@@ -5,6 +5,12 @@ stdio. It owns immutable originals, editable projects, revision history,
 analysis, persistent jobs and verified delivery. The agent chooses content and
 uses its host's file tools to deliver results.
 
+**On main for 0.6.0**, render a short section of the edited timeline with sound,
+search text visible in source recordings, audition interview quotes together,
+and locate black, frozen or silent passages in a finished render. Editable
+OpenTimelineIO handoffs carry separate picture and sound and accept external trims.
+[Commands and examples](docs/editing-workflows.md)
+
 **[0.5.2](https://github.com/mingley/agent-video-workbench/releases/tag/v0.5.2)** adds ready-to-use preview requests to storyboard tiles, lets
 storyboard scopes continue past the 24-hour position, and avoids repeatedly
 hashing identical managed originals in the initial render verification pass. It

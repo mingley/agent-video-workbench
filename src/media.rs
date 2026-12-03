@@ -417,6 +417,158 @@ pub(crate) fn render_attempt(
     id: &str,
     control: &mut dyn crate::process::Control,
 ) -> Result<Value> {
+    render_to(
+        root,
+        sequence,
+        backend,
+        project,
+        RenderOutput::Master(id),
+        control,
+    )
+}
+
+enum RenderOutput<'a> {
+    Master(&'a str),
+    Preview {
+        directory: &'a Path,
+        start: i64,
+        end: i64,
+    },
+}
+
+pub fn preview_range(
+    root: &Path,
+    sequence: &str,
+    destination: &Path,
+    expected: u64,
+    start: i64,
+    end: i64,
+    backend: &FfmpegBackend,
+) -> Result<Value> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(root.join("worker.lock"))?;
+    lock.try_lock().map_err(|_| {
+        Error::Invalid("a worker is active; retry the preview when it finishes".into())
+    })?;
+    let project = Store::open_reader(root)?.project()?;
+    if project.revision != expected {
+        return Err(Error::Conflict {
+            expected,
+            current: project.revision,
+        });
+    }
+    let rate = project.require_sequence(sequence)?.frame_rate;
+    if start < 0
+        || end <= start
+        || agentcut_core::RationalTime::new(end - start, rate).as_seconds_f64() > 30.0
+    {
+        return Err(Error::Invalid(
+            "preview needs a positive half-open output frame range of up to 30 seconds".into(),
+        ));
+    }
+    let parent = destination
+        .parent()
+        .ok_or_else(|| Error::Invalid("preview destination has no parent".into()))?;
+    if destination.try_exists()? {
+        return Err(Error::Invalid("preview destination already exists".into()));
+    }
+    let staging = tempfile::Builder::new()
+        .prefix(".avw-preview-")
+        .tempdir_in(parent)?;
+    let mut report = render_to(
+        root,
+        sequence,
+        backend,
+        &project,
+        RenderOutput::Preview {
+            directory: staging.path(),
+            start,
+            end,
+        },
+        &mut crate::process::Uncontrolled,
+    )?;
+    let file = staging.path().join("unverified.mp4");
+    File::open(&file)?.sync_all()?;
+    std::fs::hard_link(&file, destination)?;
+    File::open(parent)?.sync_all()?;
+    report["path"] = json!(destination);
+    Ok(report)
+}
+
+fn trim_output(
+    plan: &mut agentcut_render::compile::RenderPlan,
+    rate: agentcut_core::RationalRate,
+    sample_rate: u32,
+    start: i64,
+    end: i64,
+) -> Result<()> {
+    use agentcut_core::{RationalRate, RationalTime, RoundingMode};
+    if end > plan.frame_count {
+        return Err(Error::Invalid(
+            "preview end exceeds the output frame count".into(),
+        ));
+    }
+    let samples = RationalRate::frames(sample_rate)?;
+    let sample = |frame| {
+        RationalTime::new(frame, rate)
+            .rescale_to(samples, RoundingMode::Nearest)
+            .map(|t| t.value)
+    };
+    let maps: Vec<_> = plan
+        .args
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| (s == "-map").then_some(i + 1))
+        .collect();
+    let [video, audio] = maps.as_slice() else {
+        return Err(Error::Invalid(
+            "expected one video and audio mix for preview".into(),
+        ));
+    };
+    let graph = plan
+        .args
+        .iter()
+        .position(|s| s == "-filter_complex")
+        .ok_or_else(|| Error::Invalid("preview filter graph missing".into()))?
+        + 1;
+    let trim = format!(
+        ";{}trim=start_frame={start}:end_frame={end},setpts=PTS-STARTPTS[avw_preview_v];{}atrim=start_sample={}:end_sample={},asetpts=PTS-STARTPTS[avw_preview_a]",
+        plan.args[*video],
+        plan.args[*audio],
+        sample(start)?,
+        sample(end)?
+    );
+    plan.args[graph].push_str(&trim);
+    plan.args[*video] = "[avw_preview_v]".into();
+    plan.args[*audio] = "[avw_preview_a]".into();
+    plan.frame_count = end - start;
+    plan.duration_seconds = RationalTime::new(end - start, rate).as_seconds_f64();
+    for option in ["-frames:v", "-t"] {
+        if let Some(i) = plan.args.iter().rposition(|a| a == option) {
+            plan.args[i + 1] = if option == "-t" {
+                format!("{:.9}", plan.duration_seconds)
+            } else {
+                plan.frame_count.to_string()
+            };
+        }
+    }
+    Ok(())
+}
+
+fn render_to(
+    root: &Path,
+    sequence: &str,
+    backend: &FfmpegBackend,
+    project: &Project,
+    output: RenderOutput<'_>,
+    control: &mut dyn crate::process::Control,
+) -> Result<Value> {
     let started = std::time::Instant::now();
     let mut timings = std::collections::BTreeMap::new();
     control.check()?;
@@ -436,8 +588,14 @@ pub(crate) fn render_attempt(
     let snapshot = project;
     let resolved = crate::preserve::resolve_metadata(project, root, backend, control)?;
     let project = &resolved;
-    let directory = root.join("renders").join(id);
-    std::fs::create_dir(&directory)?;
+    let directory = match output {
+        RenderOutput::Master(id) => {
+            let path = root.join("renders").join(id);
+            std::fs::create_dir(&path)?;
+            path
+        }
+        RenderOutput::Preview { directory, .. } => directory.to_owned(),
+    };
     let staged = directory.join("unverified.mp4");
     crate::animation::validate(project, sequence)?;
     let contract = crate::preserve::output(project, sequence)?;
@@ -452,9 +610,18 @@ pub(crate) fn render_attempt(
         .next()
         .unwrap_or("unknown")
         .to_owned();
+    let mut skipped = 0;
     let (mut plan, seeks, color_decisions, cleanup) = if assembled {
+        let window = match output {
+            RenderOutput::Master(_) => None,
+            RenderOutput::Preview { start, end, .. } => Some((start, end)),
+        };
+        let (plan, offset) = crate::preserve::plan_range(
+            project, root, sequence, &staged, backend, toolchain, window,
+        )?;
+        skipped = offset;
         (
-            crate::preserve::plan(project, root, sequence, &staged, backend, toolchain)?,
+            plan,
             std::collections::BTreeMap::new(),
             preflight["sources"].clone(),
             Vec::new(),
@@ -493,6 +660,21 @@ pub(crate) fn render_attempt(
         return Err(Error::Invalid(
             "output exceeds the one-hour worker limit".into(),
         ));
+    }
+    if let RenderOutput::Preview { start, end, .. } = output {
+        let seq = project.require_sequence(sequence)?;
+        let sample_rate = if assembled {
+            48000
+        } else {
+            seq.audio_sample_rate
+        };
+        trim_output(
+            &mut plan,
+            seq.frame_rate,
+            sample_rate,
+            start - skipped,
+            end - skipped,
+        )?;
     }
     let reserve = (plan.duration_seconds * 512_000.0) as u64 + 128 * 1024 * 1024;
     if crate::jobs::free_space(root)? < reserve {
@@ -589,10 +771,28 @@ pub(crate) fn render_attempt(
     for path in side_paths {
         let _ = std::fs::remove_file(path);
     }
-    let output = execution?;
-    std::fs::write(directory.join("stderr.log"), &output.stderr)?;
+    let encoded = execution?;
+    std::fs::write(directory.join("stderr.log"), &encoded.stderr)?;
     std::fs::rename(&plan.temporary_output, &staged)?;
     timings.insert("encode", encode_started.elapsed().as_secs_f64());
+    let id = match output {
+        RenderOutput::Master(id) => id,
+        RenderOutput::Preview { start, end, .. } => {
+            let verification = verify(&staged, backend, end - start, project, sequence, control)?;
+            let seq = project.require_sequence(sequence)?;
+            let has_target = seq
+                .extensions
+                .get("avw.profile")
+                .and_then(|p| p["loudnessLufs"].as_f64())
+                .is_some();
+            return Ok(
+                json!({"projectId":project.project_id,"revision":project.revision,"sequenceId":sequence,"startFrame":start,"endFrame":end,
+                "frameRate":seq.frame_rate,"skippedLeadingFrames":skipped,"frameCount":end-start,"mimeType":"video/mp4","sha256":verification["sha256"],
+                "globalLoudnessFinishPending":has_target,"outputColor":contract,"verified":true,
+                "elapsedMs":started.elapsed().as_millis() as u64}),
+            );
+        }
+    };
     let audio_started = std::time::Instant::now();
     let audio_qc = crate::audio::finish(
         &staged,

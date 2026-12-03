@@ -852,3 +852,58 @@ fn review_distinguishes_video_and_audio_even_when_they_share_a_source() {
         json!(["media-kind-unknown"])
     );
 }
+
+#[test]
+fn reference_writer_and_external_trims_survive_otio_import() {
+    use agent_video_workbench::interchange;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = Store::create(&tmp.path().join("p"), "OTIO").unwrap();
+    seed(&mut store);
+    let mut doc =
+        interchange::export(&store.project().unwrap(), "seq_main").unwrap()["document"].clone();
+    let clips = doc["tracks"]["children"][0]["children"]
+        .as_array_mut()
+        .unwrap();
+    for clip in clips.iter_mut() {
+        let media = clip
+            .as_object_mut()
+            .unwrap()
+            .remove("media_reference")
+            .unwrap();
+        clip["OTIO_SCHEMA"] = json!("Clip.2");
+        clip["active_media_reference_key"] = json!("camera");
+        clip["media_references"] =
+            json!({"camera":media,"unused":{"OTIO_SCHEMA":"MissingReference.1"}});
+        for name in ["start_time", "duration"] {
+            clip["source_range"][name]["value"] =
+                json!(clip["source_range"][name]["value"].as_f64().unwrap());
+        }
+    }
+    // Retain AVW metadata just as the reference writer does on a trim.
+    clips[0]["source_range"]["start_time"]["value"] = json!(5.0);
+    clips[0]["source_range"]["duration"]["value"] = json!(25.0);
+    // A metadata-stripping save can still refer to a managed original.
+    let media = &mut clips[0]["media_references"]["camera"];
+    let hash = media["metadata"]["avwSha256"].as_str().unwrap().to_owned();
+    media["metadata"] = json!({});
+    media["target_url"] = json!(format!("file:///other-computer/project/originals/{hash}"));
+    let mut invalid = doc.clone();
+    invalid["tracks"]["children"][0]["children"][0]["active_media_reference_key"] = json!("unused");
+    assert!(
+        store
+            .interchange_import(&invalid, "bad", 1, "invalid-otio", false)
+            .is_err()
+    );
+    assert_eq!(store.project().unwrap().revision, 1);
+    store
+        .interchange_import(&doc, "trimmed", 1, "reference-save", false)
+        .unwrap();
+    let document = interchange::export(&store.project().unwrap(), "trimmed").unwrap();
+    let first = &document["document"]["tracks"]["children"][0]["children"][0];
+    assert_eq!(first["source_range"]["start_time"]["value"], 5);
+    assert_eq!(first["source_range"]["duration"]["value"], 25);
+    let snapshot = store.project().unwrap();
+    let items = &snapshot.require_sequence("trimmed").unwrap().tracks[0].items;
+    assert_eq!(items[1].start.value, 25);
+    assert_eq!(items[0].duration.value, 25);
+}

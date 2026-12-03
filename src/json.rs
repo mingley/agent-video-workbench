@@ -82,10 +82,13 @@ pub fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     Ok(serde_json::from_value(value)?)
 }
 pub fn read<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<T> {
+    parse(&read_bytes(path)?)
+}
+pub(crate) fn read_bytes(path: &std::path::Path) -> Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
         .take(8 * 1024 * 1024 + 1)
         .read_to_end(&mut bytes)?;
-    parse(&bytes)
+    Ok(bytes)
 }

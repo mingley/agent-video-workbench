@@ -148,6 +148,47 @@ pub enum Request {
         baseline_job: String,
         candidate_job: String,
     },
+    QuoteSelects {
+        project: PathBuf,
+        expected_revision: u64,
+        request: crate::discovery::QuoteSelects,
+    },
+    ScreenText {
+        project: PathBuf,
+        asset_id: String,
+        start_ms: i64,
+        end_ms: i64,
+        #[serde(default = "default_sample_ms")]
+        sample_every_ms: u32,
+        #[serde(default = "crate::source_views::screen_text::english")]
+        language: String,
+        expected_revision: u64,
+        key: String,
+        #[serde(default)]
+        no_launch: bool,
+    },
+    ScreenSearch {
+        project: PathBuf,
+        query: String,
+        #[serde(default)]
+        job_ids: Vec<String>,
+        #[serde(default = "limit")]
+        limit: u32,
+    },
+    ContentQc {
+        project: PathBuf,
+        id: String,
+        #[serde(default = "crate::content_qc::default_min_ms")]
+        min_duration_ms: u32,
+    },
+    PreviewRange {
+        project: PathBuf,
+        sequence: String,
+        destination: PathBuf,
+        expected_revision: u64,
+        start_frame: i64,
+        end_frame: i64,
+    },
     SourceEvidence {
         project: PathBuf,
         expected_revision: u64,
@@ -433,6 +474,8 @@ pub enum Request {
     },
     InterchangeImport {
         project: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        format_from_sequence: Option<String>,
         document: Value,
         id: String,
         expected_revision: u64,
@@ -538,6 +581,9 @@ fn grace() -> u64 {
 fn sequence() -> String {
     "seq_main".into()
 }
+fn default_sample_ms() -> u32 {
+    2000
+}
 fn limit() -> u32 {
     50
 }
@@ -596,6 +642,84 @@ impl Service {
     }
     pub fn execute(&self, request: Request) -> Result<Value> {
         match request {
+            Request::QuoteSelects {
+                project,
+                expected_revision,
+                request,
+            } => {
+                let snapshot = Store::open_reader(&self.path(&project)?)?.project()?;
+                crate::discovery::quote_selects(
+                    &snapshot,
+                    &project,
+                    &self.backend,
+                    expected_revision,
+                    &request,
+                )
+            }
+            Request::ScreenText {
+                project,
+                asset_id,
+                start_ms,
+                end_ms,
+                sample_every_ms,
+                language,
+                expected_revision,
+                key,
+                no_launch,
+            } => self.execute(Request::AnalyzeStart {
+                project,
+                expected_revision,
+                key,
+                no_launch,
+                priority: 0,
+                task: crate::analysis::Task::ScreenText(crate::source_views::screen_text::Index {
+                    asset_id,
+                    start_ms,
+                    end_ms,
+                    sample_every_ms,
+                    language,
+                }),
+            }),
+            Request::ScreenSearch {
+                project,
+                query,
+                job_ids,
+                limit,
+            } => crate::source_views::screen_text::search(
+                &self.path(&project)?,
+                &project,
+                &self.backend,
+                &query,
+                &job_ids,
+                limit,
+            ),
+            Request::ContentQc {
+                project,
+                id,
+                min_duration_ms,
+            } => crate::content_qc::inspect(
+                &self.path(&project)?,
+                &project,
+                &id,
+                min_duration_ms,
+                &self.backend,
+            ),
+            Request::PreviewRange {
+                project,
+                sequence,
+                destination,
+                expected_revision,
+                start_frame,
+                end_frame,
+            } => crate::media::preview_range(
+                &self.path(&project)?,
+                &sequence,
+                &self.path(&destination)?,
+                expected_revision,
+                start_frame,
+                end_frame,
+                &self.backend,
+            ),
             Request::SourceStoryboard {
                 project,
                 request,
@@ -702,18 +826,20 @@ impl Service {
             ),
             Request::InterchangeImport {
                 project,
+                format_from_sequence,
                 document,
                 id,
                 expected_revision,
                 key,
                 dry_run,
             } => Ok(serde_json::to_value(
-                Store::open(&self.path(&project)?)?.interchange_import(
+                Store::open(&self.path(&project)?)?.import_otio(
                     &document,
                     &id,
                     expected_revision,
                     &key,
                     dry_run,
+                    format_from_sequence.as_deref(),
                 )?,
             )?),
             Request::Catalog {
@@ -907,7 +1033,7 @@ impl Service {
             ),
             Request::Schema {} => Ok(serde_json::to_value(schemars::schema_for!(Request))?),
             Request::Capabilities {} => Ok(
-                json!({"apiVersion":"1","version":env!("CARGO_PKG_VERSION"),"commands":["source-storyboard","budget-preview","host-readiness","agent-media","source-evidence","prepare-highlights","provider-search","provider-search-results","suggest-reframe","audio-cleanup","review-import","preview-word-alignment","accept-word-alignment","word-alignment","translation-context","plan-translation","batch-delivery-check","batch-delivery","thumbnail-candidates","chapter-draft","delivery-check","delivery-preflight","plan-edit","apply-edit-plan","assemble","edit-preflight","compare-outputs","maintain","analyze-start","library-export","library-import","import-url","interchange-export","interchange-import","catalog","verify-project","relink","cache-gc","backup-restore","batch-start","batch-status","delivery","studio","studio-state","reviews","resume","import","imports","transcribe-start","transcript-import","transcript-search","compose","apply","restore","protect","unprotect","inspect","render-start","job-status","job-cancel","job-retry","artifact","backup"],"editOperations":EDITS,"media":{"output":"Composed SDR H.264/AAC; source-preserving Rec.709 or 10-bit PQ/HLG HEVC","source":"local SDR/PQ/HLG video/audio/image/font","hdr":"assemble color:preserve retains PQ/HLG in 10-bit HEVC; composed outputs tone map to Rec.709; Dolby Vision compatible base layer only","recommendedWorkflow":["source-storyboard","budget-preview","inspect","assemble","plan-edit","apply-edit-plan","edit-preflight","delivery-preflight","render-start","artifact","compare-outputs","chapter-draft","delivery-check","delivery"],"asr":{"provider":"local whisper.cpp","configured":self.asr.is_some(),"machineTextRequiresReview":true}},"analysisProviderConfigured":self.provider.is_some(),"renderAnimation":"opacity; linear/step position and constant-viewport crop; other channels refused", "downloadHosts":self.downloads.hosts,"limits":{"requestBytes":8388608,"analysisRangeMs":300000,"outputDurationSeconds":3600,"canvasPixelsPerAxis":4096,"parallelRendersPerProject":1,"jobWaitMs":jobs::MAX_WAIT_MS},"transports":["CLI JSON","MCP stdio"],"supportedPlatform":"Linux; local filesystem with locking"}),
+                json!({"apiVersion":"1","version":env!("CARGO_PKG_VERSION"),"commands":["preview-range","quote-selects","screen-text","screen-search","content-qc","source-storyboard","budget-preview","host-readiness","agent-media","source-evidence","prepare-highlights","provider-search","provider-search-results","suggest-reframe","audio-cleanup","review-import","preview-word-alignment","accept-word-alignment","word-alignment","translation-context","plan-translation","batch-delivery-check","batch-delivery","thumbnail-candidates","chapter-draft","delivery-check","delivery-preflight","plan-edit","apply-edit-plan","assemble","edit-preflight","compare-outputs","maintain","analyze-start","library-export","library-import","import-url","interchange-export","interchange-import","catalog","verify-project","relink","cache-gc","backup-restore","batch-start","batch-status","delivery","studio","studio-state","reviews","resume","import","imports","transcribe-start","transcript-import","transcript-search","compose","apply","restore","protect","unprotect","inspect","render-start","job-status","job-cancel","job-retry","artifact","backup"],"editOperations":EDITS,"media":{"output":"Composed SDR H.264/AAC; source-preserving Rec.709 or 10-bit PQ/HLG HEVC","source":"local SDR/PQ/HLG video/audio/image/font","hdr":"assemble color:preserve retains PQ/HLG in 10-bit HEVC; composed outputs tone map to Rec.709; Dolby Vision compatible base layer only","recommendedWorkflow":["source-storyboard","budget-preview","inspect","assemble","plan-edit","apply-edit-plan","edit-preflight","delivery-preflight","render-start","artifact","compare-outputs","chapter-draft","delivery-check","delivery"],"asr":{"provider":"local whisper.cpp","configured":self.asr.is_some(),"machineTextRequiresReview":true}},"analysisProviderConfigured":self.provider.is_some(),"renderAnimation":"opacity; linear/step position and constant-viewport crop; other channels refused", "downloadHosts":self.downloads.hosts,"limits":{"requestBytes":8388608,"analysisRangeMs":300000,"outputDurationSeconds":3600,"canvasPixelsPerAxis":4096,"parallelRendersPerProject":1,"jobWaitMs":jobs::MAX_WAIT_MS},"transports":["CLI JSON","MCP stdio"],"supportedPlatform":"Linux; local filesystem with locking"}),
             ),
             Request::AgentGuide {} => Ok(json!({"guide":include_str!("../AGENT_GUIDE.md")})),
             Request::Doctor {} => doctor(&self.backend),

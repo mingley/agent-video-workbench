@@ -1,6 +1,6 @@
 //! Native YUV cut rendering: no RGB compositor or lossy working conversion.
 use crate::{Error, Result, assembly, color};
-use agentcut_core::{Asset, ItemPayload, Project, RationalRate, RoundingMode};
+use agentcut_core::{Asset, ItemPayload, Project, RationalRate, RationalTime, RoundingMode};
 use agentcut_render::{
     FfmpegBackend,
     compile::{PlanInput, RenderPlan},
@@ -220,6 +220,21 @@ pub fn plan(
     backend: &FfmpegBackend,
     toolchain: String,
 ) -> Result<RenderPlan> {
+    Ok(plan_range(project, root, sequence, output, backend, toolchain, None)?.0)
+}
+
+/// Skip whole cuts outside a preview when their boundaries also land on the
+/// mix sample clock. Within an intersecting shot retain the normal decode
+/// history for cadence conversion, resampling and source timestamp offsets.
+pub(crate) fn plan_range(
+    project: &Project,
+    root: &Path,
+    sequence: &str,
+    output: &Path,
+    backend: &FfmpegBackend,
+    toolchain: String,
+    window: Option<(i64, i64)>,
+) -> Result<(RenderPlan, i64)> {
     assembly::preflight(project, sequence)?;
     let seq = project.require_sequence(sequence)?;
     let policy = assembly::policy(seq)?.ok_or_else(|| invalid("assembly policy missing"))?;
@@ -228,6 +243,41 @@ pub fn plan(
         unreachable!()
     };
     let first = project.require_asset(&first.asset_id)?;
+    let mut skipped = 0;
+    let mut selected = clips.as_slice();
+    if let Some((start, end)) = window {
+        let sample_rate = RationalRate::frames(48000)?;
+        let mut cursor = 0_i64;
+        let mut first_index = 0;
+        let mut last_index = 0;
+        let mut sample_aligned = true;
+        for (i, clip) in clips.iter().enumerate() {
+            let frames = clip.duration.rescale_exact(seq.frame_rate)?.value;
+            cursor = cursor
+                .checked_add(frames)
+                .ok_or_else(|| invalid("preview frame count overflow"))?;
+            if cursor <= start {
+                first_index = i + 1;
+                skipped = cursor;
+            }
+            if cursor - frames < end {
+                last_index = i + 1;
+            }
+            sample_aligned &= clip.duration.is_exact_in(sample_rate);
+        }
+        if end > cursor {
+            return Err(invalid("preview end exceeds the output frame count"));
+        }
+        if RationalTime::new(cursor, seq.frame_rate).as_seconds_f64() > 3600.0 {
+            return Err(invalid("output exceeds the one-hour worker limit"));
+        }
+        if sample_aligned {
+            selected = &clips[first_index..last_index];
+        } else {
+            skipped = 0;
+        }
+    }
+
     let contract = assembly::output_color(first, &policy)?;
     let rate = format!(
         "{}/{}",
@@ -238,7 +288,7 @@ pub fn plan(
     let mut filters = Vec::new();
     let mut concat = String::new();
     let mut frames = 0_i64;
-    for (index, item) in clips.iter().enumerate() {
+    for (index, item) in selected.iter().enumerate() {
         let ItemPayload::Clip(clip) = &item.payload else {
             unreachable!()
         };
@@ -309,7 +359,7 @@ pub fn plan(
     }
     filters.push(format!(
         "{concat}concat=n={}:v=1:a=1[vout][aout]",
-        clips.len()
+        selected.len()
     ));
     args.extend([
         "-filter_complex".into(),
@@ -401,27 +451,30 @@ pub fn plan(
             &json!({"adapter":"native-yuv-v1","args":args,"inputs":inputs,"quality":policy.quality,"toolchain":toolchain})
         )?)
     );
-    Ok(RenderPlan {
-        schema_version: "1.0.0".into(),
-        render_id: uuid::Uuid::new_v4(),
-        project_id: project.project_id,
-        project_revision: project.revision,
-        sequence_id: sequence.into(),
-        preset: "source-preserving".into(),
-        preset_version: 1,
-        deterministic: true,
-        output: output.into(),
-        temporary_output: temporary,
-        program: backend.ffmpeg_path().into(),
-        args,
-        inputs,
-        frame_count: frames,
-        duration_seconds: frames as f64 / seq.frame_rate.as_f64(),
-        plan_hash: hash,
-        toolchain,
-        side_files: Vec::new(),
-        warnings: Vec::new(),
-    })
+    Ok((
+        RenderPlan {
+            schema_version: "1.0.0".into(),
+            render_id: uuid::Uuid::new_v4(),
+            project_id: project.project_id,
+            project_revision: project.revision,
+            sequence_id: sequence.into(),
+            preset: "source-preserving".into(),
+            preset_version: 1,
+            deterministic: true,
+            output: output.into(),
+            temporary_output: temporary,
+            program: backend.ffmpeg_path().into(),
+            args,
+            inputs,
+            frame_count: frames,
+            duration_seconds: frames as f64 / seq.frame_rate.as_f64(),
+            plan_hash: hash,
+            toolchain,
+            side_files: Vec::new(),
+            warnings: Vec::new(),
+        },
+        skipped,
+    ))
 }
 
 pub fn output(project: &Project, sequence: &str) -> Result<assembly::OutputColor> {
