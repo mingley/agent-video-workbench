@@ -29,8 +29,10 @@ jobs:
         include:
           - runner: ubuntu-24.04
             arch: x86_64
+            ubuntu_archive: https://archive.ubuntu.com/ubuntu
           - runner: ubuntu-24.04-arm
             arch: aarch64
+            ubuntu_archive: https://ports.ubuntu.com/ubuntu-ports
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
@@ -49,10 +51,24 @@ jobs:
           scripts/package.sh "$RUNNER_TEMP/release"
       - name: Checksum-verified FFmpeg runtime
         run: scripts/setup-media.sh "$RUNNER_TEMP/tools"
+      - name: Install native OCR and Python dependencies
+        shell: bash
+        env:
+          UBUNTU_ARCHIVE: ${{ matrix.ubuntu_archive }}
+        run: |
+          sources="$RUNNER_TEMP/avw-ubuntu.sources"
+          cat > "$sources" <<EOF
+          Types: deb
+          URIs: $UBUNTU_ARCHIVE
+          Suites: noble noble-updates noble-security
+          Components: main universe
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          EOF
+          apt_options=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=- -o Acquire::Retries=3)
+          sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng python3-venv
       - name: Verify edited previews, source OCR, quote selection, content checks and OTIO
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng python3-venv
           /usr/bin/python3 -m venv "$RUNNER_TEMP/otio"
           "$RUNNER_TEMP/otio/bin/pip" install --only-binary=:all: --no-deps OpenTimelineIO==0.18.1
           media="$RUNNER_TEMP/tools/ffmpeg8/linux"
