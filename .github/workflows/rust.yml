@@ -20,6 +20,8 @@ jobs:
           cargo fmt --all
           git diff
   qualify:
+    # The release verifier requires these two job names across workflow revisions.
+    name: qualify (${{ matrix.runner }}, ${{ matrix.arch }})
     needs: formatting
     # Internal branches already qualify on push. Fork PRs still need parent CI.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository

@@ -26,6 +26,7 @@ class QualificationTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         workflow = (root / '.github/workflows/rust.yml').read_text()
         self.assertIn('workflow_dispatch', workflow)
+        self.assertIn('name: qualify (${{ matrix.runner }}, ${{ matrix.arch }})', workflow)
         uploaded = set(re.findall(r'runner\.temp \}\}/([^/]+)/summary\.json', workflow))
         version = tomllib.loads((root / 'Cargo.toml').read_text())['package']['version']
         self.assertEqual(uploaded, PUBLISH.required_summaries('v' + version, 'x86_64'))
