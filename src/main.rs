@@ -485,6 +485,20 @@ enum Action {
         #[arg(long)]
         no_launch: bool,
     },
+    /// Import source captions from an SRT or WebVTT file. Use - to read standard input.
+    SubtitleImport {
+        project: PathBuf,
+        asset_id: String,
+        file: PathBuf,
+        #[arg(long)]
+        language: String,
+        #[arg(long)]
+        expected_revision: u64,
+        #[arg(long)]
+        key: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
     TranscriptImport {
         project: PathBuf,
         #[arg(long)]
@@ -659,6 +673,18 @@ enum Action {
     },
 }
 
+fn input_bytes(file: &std::path::Path) -> Result<Vec<u8>> {
+    use std::io::Read;
+    if file.as_os_str() != "-" {
+        return agent_video_workbench::json::read_bytes(file);
+    }
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .take(agent_video_workbench::json::MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 fn execute(cli: Cli) -> Result<Value> {
     let asr = asr_config(&cli)?;
     let provider = provider_config(&cli)?;
@@ -687,16 +713,28 @@ fn execute(cli: Cli) -> Result<Value> {
                 .map_err(|e| agent_video_workbench::Error::Invalid(e.to_string()))?;
             return agent_video_workbench::jobs::worker(&project, stop, idle_seconds);
         }
-        Action::Request { file } => {
-            if file.as_os_str() == "-" {
-                use std::io::Read;
-                let mut bytes = Vec::new();
-                std::io::stdin()
-                    .take(8 * 1024 * 1024 + 1)
-                    .read_to_end(&mut bytes)?;
-                agent_video_workbench::json::parse(&bytes)?
-            } else {
-                agent_video_workbench::json::read(&file)?
+        Action::Request { file } => agent_video_workbench::json::parse(&input_bytes(&file)?)?,
+        Action::SubtitleImport {
+            project,
+            asset_id,
+            file,
+            language,
+            expected_revision,
+            key,
+            dry_run,
+        } => {
+            let bytes = input_bytes(&file)?;
+            let document = String::from_utf8(bytes).map_err(|_| {
+                agent_video_workbench::Error::Invalid("subtitle document must be UTF-8".into())
+            })?;
+            Request::SubtitleImport {
+                project,
+                asset_id,
+                language,
+                document,
+                expected_revision,
+                key,
+                dry_run,
             }
         }
         Action::Studio {

@@ -29,3 +29,5 @@ url = "2"
 png = "0.18.1"
 
 tempfile = "3"
+subtp = "0.2.0"
+html-escape = "0.3.1"

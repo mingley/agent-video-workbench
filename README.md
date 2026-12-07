@@ -6,7 +6,7 @@ analysis, persistent jobs and verified delivery. The agent chooses content and
 uses its host's file tools to deliver results.
 
 **On main for 0.6.0**, render a short section of the edited timeline with sound,
-search text visible in source recordings, audition interview quotes together,
+search text visible in source recordings, import SRT or WebVTT captions, audition interview quotes together,
 and locate black, frozen or silent passages in a finished render. Editable
 OpenTimelineIO handoffs carry separate picture and sound and accept external trims.
 [Commands and examples](docs/editing-workflows.md)

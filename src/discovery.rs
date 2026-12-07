@@ -12,8 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    io::{self, Write},
+    collections::{BTreeMap, BTreeSet, HashMap, btree_map::Entry},
     path::{Path, PathBuf},
 };
 
@@ -224,20 +223,7 @@ fn active_transcript<'a>(
             "source has multiple active transcripts; select one before discovery",
         ));
     }
-    struct HashWriter(Sha256);
-    impl Write for HashWriter {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.update(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut writer = HashWriter(Sha256::new());
-    serde_json::to_writer(&mut writer, transcript)?;
-    let sha = format!("{:x}", writer.0.finalize());
-    Ok(Some((transcript, sha)))
+    Ok(Some((transcript, transcript.version()?)))
 }
 
 pub(crate) fn preview(
@@ -635,11 +621,10 @@ pub fn evidence(
     }
     let transcripts = workflow::transcripts(project)?;
     let active = active_transcript(&transcripts, &query.asset_id)?;
-    let mut cues = active
+    let cues = active
         .as_ref()
-        .map(|(t, _)| t.cues.iter().collect::<Vec<_>>())
+        .map(|(t, _)| t.chronological_cues())
         .unwrap_or_default();
-    cues.sort_by(|a, b| (a.start_ms, a.end_ms, &a.id).cmp(&(b.start_ms, b.end_ms, &b.id)));
     let mut windows = Vec::new();
     for index in
         i64::from(query.offset)..(i64::from(query.offset) + i64::from(query.limit)).min(total)
@@ -897,16 +882,24 @@ pub fn quote_selects(
             return Err(invalid("quote IDs must be distinct and have a reason"));
         }
         let (_, sha, duration) = source(project, &q.asset_id)?;
-        if !active.contains_key(&q.asset_id) {
-            let transcript = active_transcript(&transcripts, &q.asset_id)?
-                .ok_or_else(|| invalid("quote has no active transcript"))?;
-            active.insert(&q.asset_id, transcript);
-        }
-        let (t, transcript_sha) = &active[&q.asset_id];
+        let (cues, positions, transcript_sha) = match active.entry(q.asset_id.as_str()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let (transcript, version) = active_transcript(&transcripts, &q.asset_id)?
+                    .ok_or_else(|| invalid("quote has no active transcript"))?;
+                let cues = transcript.chronological_cues();
+                let positions: HashMap<_, _> = cues
+                    .iter()
+                    .enumerate()
+                    .map(|(i, cue)| (cue.id.as_str(), i))
+                    .collect();
+                entry.insert((cues, positions, version))
+            }
+        };
         let cue_pos = |id: &str| {
-            t.cues
-                .iter()
-                .position(|cue| cue.id == id)
+            positions
+                .get(id)
+                .copied()
                 .ok_or_else(|| invalid("quote cue missing from active transcript"))
         };
         let first = cue_pos(&q.first_cue_id)?;
@@ -916,7 +909,7 @@ pub fn quote_selects(
                 "quote needs 1..32 consecutive cues in source order",
             ));
         }
-        let passage = &t.cues[first..=last];
+        let passage = &cues[first..=last];
         let start = passage[0].start_ms;
         let end = passage
             .iter()

@@ -2,6 +2,20 @@
 
 ## Editing workflows in 0.6.0 source
 
+The subtitle import test feeds a WebVTT file through the named CLI and a SubRip
+document through MCP. Both supply cues to a captioned edit. It then imports the
+finished master and both exported sidecars into a fresh project and checks the
+search results against independently probed subtitle packets. A local trial
+imported all 42 public English cues from the VisualEditor reference tutorial,
+located cue 8 at 36.100–40.000 seconds, and rendered a 110-frame selection from
+two passages. [Recording](https://commons.wikimedia.org/wiki/File:VisualEditor_reference_tutorial.ogv) · [English captions](https://commons.wikimedia.org/wiki/TimedText:VisualEditor_reference_tutorial.ogv.en.srt)
+
+A local Linux x86_64 benchmark selected 50 late passages in the same 20,000-cue
+project. Across seven alternating pairs of release-binary calls, median lookup
+time was 62.53 ms at commit `53b39d6` and 48.62 ms with the cue index. The
+benchmark compares the complete responses, including hashes and audition
+requests. [Reproduce the comparison](../evaluation/quote_selects_performance.py)
+
 The generated workflow test compares independently decoded preview frames
 and audio against a full captioned export and a source-preserving assembly.
 It searches an error visible only on screen, auditions transcript cues from

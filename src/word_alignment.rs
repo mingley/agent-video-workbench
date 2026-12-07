@@ -11,7 +11,6 @@ use agentcut_core::{AssetKind, Project, RationalTime};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -87,10 +86,7 @@ fn field(value: &str, max: usize) -> bool {
 
 /// Identity of the exact selected transcript, including corrected cue text.
 pub fn transcript_sha256(transcript: &workflow::Transcript) -> Result<String> {
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(transcript)?)
-    ))
+    transcript.version()
 }
 
 fn transcript(project: &Project, asset_id: &str) -> Result<workflow::Transcript> {

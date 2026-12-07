@@ -150,21 +150,52 @@ def main():
         [('take_a', sources[0]), ('take_b', sources[1]), ('font', font)]
     ):
         call('import', id=asset, source=str(file), expectedRevision=revision, key='import-' + asset)
-    for revision, (asset, start, end, text) in enumerate(
-        [('take_a', 450, 1450, 'Start the demonstration'), ('take_b', 2250, 2850, 'Then finish')],
-        start=3,
-    ):
-        call(
-            'transcript-import',
-            expectedRevision=revision,
-            key='transcript-' + asset,
-            transcript={
-                'assetId': asset,
-                'language': 'en',
-                'provider': 'generated-fixture',
-                'cues': [{'id': 'answer', 'startMs': start, 'endMs': end, 'text': text}],
-            },
-        )
+    vtt = 'WEBVTT\n\nNOTE Reviewed text\n\nanswer\n00:00.450 --> 00:01.450 align:start\nStart the <i>demonstration</i>'
+    srt = '\ufeff1\r\n00:00:02,250 --> 00:00:02,850\r\n<b>Then</b> finish'
+    caption_file = root / 'source-captions.vtt'
+    caption_file.write_text(vtt, encoding='utf-8')
+    options = [
+        '--language',
+        'en',
+        '--expected-revision',
+        '3',
+        '--key',
+        'transcript-take-a',
+    ]
+    preview_import = cli('subtitle-import', 'project', 'take_a', caption_file, *options, '--dry-run')
+    assert preview_import['dryRun'] and call('status')['revision'] == 3
+    imported = cli('subtitle-import', 'project', 'take_a', caption_file, *options)
+    assert imported['conversion']['notes'] == imported['conversion']['positionedCues'] == 1
+    assert imported['documentSha256'] == hashlib.sha256(vtt.encode()).hexdigest()
+    assert imported['transcriptSha256'] == preview_import['transcriptSha256']
+    b_request = {
+        'command': 'subtitle-import',
+        'project': 'project',
+        'assetId': 'take_b',
+        'document': srt,
+        'language': 'en',
+        'expectedRevision': 4,
+        'key': 'transcript-take-b',
+    }
+    b_import = mcp(b_request)[0]
+    from_pipe = run(
+        binary
+        + [
+            'subtitle-import',
+            'project',
+            'take_b',
+            '-',
+            '--language',
+            'en',
+            '--expected-revision',
+            '4',
+            '--key',
+            'transcript-take-b',
+        ],
+        srt.encode(),
+    )
+    assert b_import == json.loads(from_pipe)['result'] == call(**b_request)
+    assert b_import['cueCount'] == 1 and b_import['format'] == 'srt'
 
     quotes = {
         'outputId': 'selects',
@@ -174,7 +205,7 @@ def main():
             {
                 'id': q,
                 'assetId': asset,
-                'firstCueId': 'answer',
+                'firstCueId': '1' if asset == 'take_b' else 'answer',
                 'selected': chosen,
                 'reason': 'Reviewed take',
             }
@@ -295,6 +326,61 @@ def main():
         )
         master = Path(complete(job)['path'])
         render_ms = round((time.monotonic() - then) * 1000)
+
+        if name == 'captioned':
+            # The delivered captions use edited output time. Import into a project
+            # holding that master to verify both formats against independent packets.
+            call('create', project='roundtrip', name='Edited master captions')
+            call(
+                'import',
+                project='roundtrip',
+                id='master',
+                source=str(master),
+                expectedRevision=0,
+                key='import-master',
+            )
+            for revision, ext in enumerate(('srt', 'vtt'), start=1):
+                sidecar = master.parent / ('captions.' + ext)
+                sidecar_result = cli(
+                    'subtitle-import',
+                    'roundtrip',
+                    'master',
+                    sidecar,
+                    '--language',
+                    'en',
+                    '--expected-revision',
+                    revision,
+                    '--key',
+                    'roundtrip-' + ext,
+                )
+                assert sidecar_result['cueCount'] == 2
+                packets = json.loads(
+                    run(
+                        [
+                            args.ffprobe,
+                            '-v',
+                            'error',
+                            '-show_packets',
+                            '-show_entries',
+                            'packet=pts_time,duration_time',
+                            '-of',
+                            'json',
+                            sidecar,
+                        ]
+                    )
+                )['packets']
+                for packet, phrase in zip(packets, ('Start the demonstration', 'Then finish'), strict=True):
+                    hit = call(
+                        'transcript-search',
+                        project='roundtrip',
+                        assetId='master',
+                        query=phrase,
+                        acrossCues=True,
+                    )['items'][0]
+                    start_ms = round(float(packet['pts_time']) * 1000)
+                    assert hit['sourceStartMs'] == start_ms
+                    assert hit['sourceEndMs'] == start_ms + round(float(packet['duration_time']) * 1000)
+                    assert hit['matchedCues'][0]['text'] == phrase
 
         def pixels(file, vf):
             return run(
@@ -459,6 +545,7 @@ def main():
     summary = {
         'passed': True,
         'ocrSources': 2,
+        'subtitleRoundTrips': ['srt', 'webvtt'],
         'reviewedDefects': ['black', 'freeze', 'silence'],
         'previewComparisons': reference_times,
         'referenceOTIO': otio.__version__,

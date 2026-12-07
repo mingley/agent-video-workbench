@@ -1,9 +1,8 @@
 # Find a phrase across transcript cues
 
-The current 0.4.0 source build can find literal text split across adjacent
-transcript cues. Start with an imported, reviewed transcript; a missing or
-incorrect word can still cause a false negative. This is text search, not
-semantic search, speech recognition, or word-level alignment.
+Use `transcript-search` to find literal text split across adjacent source cues.
+Start with a reviewed transcript. The 0.6.0 source build can also import timed
+SRT or WebVTT captions directly. [Subtitle import](editing-workflows.md#import-captions-from-an-srt-or-webvtt-file)
 
 ```sh
 avw transcript-search project "we changed the packaging" \

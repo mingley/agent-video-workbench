@@ -56,6 +56,40 @@ By default search considers the 32 most recent successful OCR jobs. Use
 `--job-ids ID1,ID2` to choose specific jobs. Earlier indexes can serve later
 project revisions while the source identity still matches.
 
+## Import captions from an SRT or WebVTT file
+
+Use captions timed to the imported source recording. If the file came from an
+edited export, import that video as the source so the captions use its clock.
+
+```sh
+avw subtitle-import project interview_a interview.en.srt \
+  --language en --expected-revision "$revision" --key interview-captions --dry-run
+revision=$(avw --result-pointer /revision subtitle-import project interview_a interview.en.srt \
+  --language en --expected-revision "$revision" --key interview-captions)
+avw transcript-search project "reference dialogue" --asset-id interview_a --across-cues
+```
+
+The CLI also accepts `-` for standard input. For JSON or MCP, send
+`command: "subtitle-import"` with `project`, `assetId`, `language`,
+`expectedRevision`, `key`, and the UTF-8 file contents in `document`.
+Set `dryRun` to check the proposed revision before committing. Retry the
+same request with the same key to replay its outcome. The result includes cue count,
+document and transcript SHA-256 hashes, and a `conversion` summary.
+
+Numbered SubRip cues keep their decimal numbers as IDs. WebVTT cues keep
+identifiers compatible with AVW. Missing, repeated or incompatible IDs receive
+`cue_1`, `cue_2`, and so on, skipping reserved IDs. Millisecond intervals,
+overlaps, line breaks and Unicode text are retained. Voice tags become speaker
+labels. Presentation settings and inline word timestamps are counted in the
+conversion summary. Segmented WebVTT with an external timestamp map and ruby
+annotations require conversion to reviewed, source-relative plain text first.
+[WebVTT format](https://www.w3.org/TR/webvtt1/) · [SubRip format](https://www.loc.gov/preservation/digital/formats/fdd/fdd000569.shtml)
+
+The import uses the existing transcript history. If the active transcript has
+reviewed corrections, the new version is archived. Use the returned
+`transcriptSha256` as `analysisVersion` in the studio `transcript-select`
+action when you want to switch versions.
+
 ## Audition and order interview quotes
 
 Choose cue IDs from the active transcript. Save a selection such as this as
@@ -80,6 +114,7 @@ avw --result-pointer /planRequest quote-selects project \
 ```
 
 Every quote has a source-bound audition request with surrounding context.
+Passages follow source time, including when the original transcript listed its cues out of order.
 The second command plans the selected passages in caller order. For an
 audition-only collection, clear every selection and use the individual
 `previewRequest` fields. The planner retains its existing speech-handle,

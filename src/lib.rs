@@ -33,6 +33,7 @@ pub mod source_views;
 pub mod storage;
 pub mod store;
 pub mod studio;
+pub mod subtitles;
 pub mod thumbnails;
 pub mod tracking;
 pub mod transfer;

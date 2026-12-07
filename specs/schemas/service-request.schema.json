@@ -4103,6 +4103,50 @@
     },
     {
       "additionalProperties": false,
+      "description": "Import UTF-8 SubRip or WebVTT source captions into transcript history.",
+      "properties": {
+        "assetId": {
+          "type": "string"
+        },
+        "command": {
+          "const": "subtitle-import",
+          "type": "string"
+        },
+        "document": {
+          "type": "string"
+        },
+        "dryRun": {
+          "default": false,
+          "type": "boolean"
+        },
+        "expectedRevision": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "key": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "project",
+        "assetId",
+        "language",
+        "document",
+        "expectedRevision",
+        "key"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "properties": {
         "command": {
           "const": "transcript-import",

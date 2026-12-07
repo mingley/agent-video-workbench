@@ -41,7 +41,11 @@ there. Inspect JSON `ok` and job states; a PID is not completion.
    MCP `avw-media` can return bounded verified frames, sheets or proxy audio as
    content blocks; the host must support consuming them. See the
    [creator-agent toolkit](docs/creator-agent-toolkit.md).
-3. Optionally queue `transcribe-start` when local Whisper is configured. Review
+3. Import existing source-timed SRT or WebVTT captions with `subtitle-import`.
+   Use `--dry-run` to check the cue count and conversion summary, then commit at
+   the same revision. [Subtitle import](docs/editing-workflows.md#import-captions-from-an-srt-or-webvtt-file)
+
+   Optionally queue `transcribe-start` when local Whisper is configured. Review
    machine text before `transcript-import`. ASR checks the source audio clock and
    rejects unverified gaps or ambiguous origins. Older ASR artifacts may contain
    shifted times; rerun and review them before attaching or selecting a version.

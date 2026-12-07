@@ -26,6 +26,28 @@ pub struct Transcript {
     pub provider: String,
     pub cues: Vec<Cue>,
 }
+impl Transcript {
+    pub(crate) fn version(&self) -> Result<String> {
+        use std::io::{BufWriter, Write};
+        let mut digest = sha2::Sha256::new();
+        {
+            let mut buffer = BufWriter::new(&mut digest);
+            serde_json::to_writer(&mut buffer, self)?;
+            buffer.flush()?;
+        }
+        Ok(format!("{:x}", digest.finalize()))
+    }
+
+    /// Navigation uses source chronology. The authored order still identifies the version.
+    pub(crate) fn chronological_cues(&self) -> Vec<&Cue> {
+        let mut cues: Vec<_> = self.cues.iter().collect();
+        cues.sort_unstable_by(|a, b| {
+            (a.start_ms, a.end_ms, &a.id).cmp(&(b.start_ms, b.end_ms, &b.id))
+        });
+        cues
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Cut {
@@ -122,13 +144,14 @@ pub(crate) fn time(ms: i64) -> RationalTime {
         },
     )
 }
+pub(crate) const MAX_TRANSCRIPT_CUES: usize = 20_000;
 pub(crate) const TRANSCRIPTS: &str = "avw.transcripts.v1";
 
 pub fn transcripts(project: &Project) -> Result<Vec<Transcript>> {
     project
         .extensions
         .get(TRANSCRIPTS)
-        .map(|v| serde_json::from_value(v.clone()).map_err(Error::from))
+        .map(|value| Vec::<Transcript>::deserialize(value).map_err(Error::from))
         .unwrap_or_else(|| Ok(Vec::new()))
 }
 impl Store {
@@ -138,8 +161,22 @@ impl Store {
         expected: u64,
         key: &str,
     ) -> Result<Outcome> {
+        let request =
+            json!({"kind":"transcript.import","transcript":transcript,"expectedRevision":expected});
+        self.save_transcript(transcript, expected, key, request, false)
+            .map(|(outcome, _)| outcome)
+    }
+
+    pub(crate) fn save_transcript(
+        &mut self,
+        transcript: Transcript,
+        expected: u64,
+        key: &str,
+        request: serde_json::Value,
+        dry_run: bool,
+    ) -> Result<(Outcome, String)> {
         id(&transcript.asset_id)?;
-        if transcript.cues.len() > 20_000 {
+        if transcript.cues.len() > MAX_TRANSCRIPT_CUES {
             return Err(Error::Invalid("transcript exceeds 20000 cues".into()));
         }
         let mut ids = BTreeSet::new();
@@ -152,45 +189,37 @@ impl Store {
                 ));
             }
         }
-        self.change(
-            key,
-            expected,
-            json!({"kind":"transcript.import","transcript":transcript,"expectedRevision":expected}),
-            false,
-            |current| {
-                let asset = current.require_asset(&transcript.asset_id)?;
-                if let Some(duration) = asset.metadata.duration {
-                    for cue in &transcript.cues {
-                        if time(cue.end_ms).checked_cmp(duration)?.is_gt() {
-                            return Err(Error::Invalid(
-                                "transcript cue exceeds source duration".into(),
-                            ));
-                        }
+        let version = transcript.version()?;
+        let outcome = self.change(key, expected, request, dry_run, |current| {
+            let asset = current.require_asset(&transcript.asset_id)?;
+            if let Some(duration) = asset.metadata.duration {
+                for cue in &transcript.cues {
+                    if time(cue.end_ms).checked_cmp(duration)?.is_gt() {
+                        return Err(Error::Invalid(
+                            "transcript cue exceeds source duration".into(),
+                        ));
                     }
                 }
-                let mut list = transcripts(current)?;
-                let mut next = current.clone();
-                let version = format!(
-                    "{:x}",
-                    sha2::Sha256::digest(serde_json::to_vec(&transcript)?)
-                );
-                next.extensions.insert(
-                    format!("avw.analysis.transcript.{version}"),
-                    serde_json::to_value(&transcript)?,
-                );
-                // A new analysis never silently overwrites reviewed corrections.
-                if !current
-                    .extensions
-                    .contains_key(&format!("avw.corrections.{}", transcript.asset_id))
-                {
-                    list.retain(|t| t.asset_id != transcript.asset_id);
-                    list.push(transcript);
-                }
-                next.extensions
-                    .insert(TRANSCRIPTS.into(), serde_json::to_value(list)?);
-                Ok(next)
-            },
-        )
+            }
+            let mut list = transcripts(current)?;
+            let mut next = current.clone();
+            next.extensions.insert(
+                format!("avw.analysis.transcript.{version}"),
+                serde_json::to_value(&transcript)?,
+            );
+            // A new analysis never silently overwrites reviewed corrections.
+            if !current
+                .extensions
+                .contains_key(&format!("avw.corrections.{}", transcript.asset_id))
+            {
+                list.retain(|t| t.asset_id != transcript.asset_id);
+                list.push(transcript);
+            }
+            next.extensions
+                .insert(TRANSCRIPTS.into(), serde_json::to_value(list)?);
+            Ok(next)
+        })?;
+        Ok((outcome, version))
     }
 
     pub fn compose(

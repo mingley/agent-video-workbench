@@ -783,3 +783,106 @@ fn long_cues_and_maximum_phrase_keep_the_page_bounded() {
     assert!(result["nextOffset"].is_null());
     assert!(serde_json::to_vec(&result).unwrap().len() < 16 * 1024);
 }
+
+#[test]
+fn legacy_quote_passages_follow_the_same_source_order_as_search() {
+    let (_tmp, _store, service) = setup();
+    let result = search(&service, json!({"command":"quote-selects","project":"project","expectedRevision":4,
+        "request":{"name":"Answers","outputId":"answers","brief":{"objective":"Audition two passages"},"quotes":[
+        {"id":"one","assetId":"a","firstCueId":"first_start","lastCueId":"first_end","selected":true,"reason":"Full answer"},
+        {"id":"two","assetId":"a","firstCueId":"second_start","lastCueId":"second_end","selected":false,"reason":"Alternate answer"}]}})).unwrap();
+    let hits = search(
+        &service,
+        json!({"command":"transcript-search","project":"project","assetId":"a",
+        "query":"we changed the packaging","acrossCues":true}),
+    )
+    .unwrap();
+    for (quote, hit) in result["quotes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(hits["items"].as_array().unwrap())
+    {
+        assert_eq!(quote["transcriptSha256"], hit["transcript"]["sha256"]);
+        assert_eq!(quote["cues"], hit["matchedCues"]);
+        assert_eq!(quote["startMs"], hit["sourceStartMs"]);
+        assert_eq!(quote["endMs"], hit["sourceEndMs"]);
+    }
+    assert_eq!(result["quotes"][0]["cues"][0]["id"], "first_start");
+    assert_eq!(result["quotes"][1]["cues"][1]["id"], "second_end");
+}
+
+#[test]
+fn subtitle_import_is_atomic_and_preserves_corrected_versions() {
+    use agent_video_workbench::studio::Edit;
+    use std::collections::BTreeMap;
+    let (_tmp, mut store, service) = setup();
+    let doc = "WEBVTT\n\nword\n00:00.125 --> 00:01.375\nTake <b>one</b>";
+    let request = json!({"command":"subtitle-import","project":"project","assetId":"a","language":"en",
+        "document":doc,"expectedRevision":4,"key":"sidecar-first"});
+    let mut dry = request.clone();
+    dry["dryRun"] = json!(true);
+    let preview = search(&service, dry).unwrap();
+    assert_eq!(store.project().unwrap().revision, 4);
+    assert_eq!(preview["cueCount"], 1);
+    let outcome = search(&service, request.clone()).unwrap();
+    assert_eq!(preview["transcriptSha256"], outcome["transcriptSha256"]);
+    assert_eq!(search(&service, request.clone()).unwrap(), outcome);
+    let mut changed = request.clone();
+    changed["document"] = json!(format!("{doc}\n"));
+    assert_eq!(
+        search(&service, changed).unwrap_err().code(),
+        "E_IDEMPOTENCY_CONFLICT"
+    );
+
+    let mut bad = request.clone();
+    bad["key"] = json!("sidecar-retry");
+    assert_eq!(
+        search(&service, bad.clone()).unwrap_err().code(),
+        "E_REVISION_CONFLICT"
+    );
+    bad["expectedRevision"] = json!(5);
+    for doc in [
+        "1\n00:10:00,000 --> 00:10:01,000\nBeyond source",
+        "1\n00:00:02,000 --> 00:00:01,000\nBackwards",
+        "1\n00:00:00,000 --> 00:00:00,000\nEmpty interval",
+        "1\n00:00:00,000 --> 00:00:01,000\n<i></i>",
+    ] {
+        bad["document"] = json!(doc);
+        assert_eq!(
+            search(&service, bad.clone()).unwrap_err().code(),
+            "E_INVALID_REQUEST"
+        );
+        assert_eq!(store.project().unwrap().revision, 5);
+    }
+    store
+        .studio(
+            &Edit::TranscriptCorrect {
+                asset_id: "a".into(),
+                cues: BTreeMap::from([("word".into(), "Reviewed answer".into())]),
+                sequences: vec![],
+            },
+            5,
+            "reviewed-caption",
+            false,
+        )
+        .unwrap();
+    let mut updated = request.clone();
+    updated["document"] = json!(doc.replace("one", "two"));
+    updated["expectedRevision"] = json!(6);
+    updated["key"] = json!("sidecar-second");
+    let later = search(&service, updated).unwrap();
+    let snapshot = store.project().unwrap();
+    let selected = agent_video_workbench::workflow::transcripts(&snapshot).unwrap();
+    assert_eq!(
+        selected.iter().find(|t| t.asset_id == "a").unwrap().cues[0].text,
+        "Reviewed answer"
+    );
+    let version = later["transcriptSha256"].as_str().unwrap();
+    assert_eq!(
+        snapshot.extensions[&format!("avw.analysis.transcript.{version}")]["cues"][0]["text"],
+        "Take two"
+    );
+    assert_eq!(search(&service, request).unwrap(), outcome);
+    assert_eq!(store.project().unwrap().revision, 7);
+}

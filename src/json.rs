@@ -4,6 +4,7 @@ use crate::{Error, Result};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
 use std::fmt;
+pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_INTEGER: i64 = 9_007_199_254_740_991;
 struct Unique(Value);
 impl<'de> Deserialize<'de> for Unique {
@@ -75,7 +76,7 @@ impl<'de> Deserialize<'de> for Unique {
     }
 }
 pub fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
-    if bytes.len() > 8 * 1024 * 1024 {
+    if bytes.len() > MAX_BYTES {
         return Err(Error::Invalid("request exceeds 8 MiB".into()));
     }
     let Unique(value) = serde_json::from_slice(bytes)?;
@@ -84,11 +85,11 @@ pub fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
 pub fn read<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Result<T> {
     parse(&read_bytes(path)?)
 }
-pub(crate) fn read_bytes(path: &std::path::Path) -> Result<Vec<u8>> {
+pub fn read_bytes(path: &std::path::Path) -> Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
-        .take(8 * 1024 * 1024 + 1)
+        .take(MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
     Ok(bytes)
 }

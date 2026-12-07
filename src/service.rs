@@ -5,7 +5,6 @@ use agentcut_render::FfmpegBackend;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -322,6 +321,17 @@ pub enum Request {
         key: String,
         #[serde(default)]
         no_launch: bool,
+    },
+    /// Import UTF-8 SubRip or WebVTT source captions into transcript history.
+    SubtitleImport {
+        project: PathBuf,
+        asset_id: String,
+        language: String,
+        document: String,
+        expected_revision: u64,
+        key: String,
+        #[serde(default)]
+        dry_run: bool,
     },
     TranscriptImport {
         project: PathBuf,
@@ -1033,7 +1043,7 @@ impl Service {
             ),
             Request::Schema {} => Ok(serde_json::to_value(schemars::schema_for!(Request))?),
             Request::Capabilities {} => Ok(
-                json!({"apiVersion":"1","version":env!("CARGO_PKG_VERSION"),"commands":["preview-range","quote-selects","screen-text","screen-search","content-qc","source-storyboard","budget-preview","host-readiness","agent-media","source-evidence","prepare-highlights","provider-search","provider-search-results","suggest-reframe","audio-cleanup","review-import","preview-word-alignment","accept-word-alignment","word-alignment","translation-context","plan-translation","batch-delivery-check","batch-delivery","thumbnail-candidates","chapter-draft","delivery-check","delivery-preflight","plan-edit","apply-edit-plan","assemble","edit-preflight","compare-outputs","maintain","analyze-start","library-export","library-import","import-url","interchange-export","interchange-import","catalog","verify-project","relink","cache-gc","backup-restore","batch-start","batch-status","delivery","studio","studio-state","reviews","resume","import","imports","transcribe-start","transcript-import","transcript-search","compose","apply","restore","protect","unprotect","inspect","render-start","job-status","job-cancel","job-retry","artifact","backup"],"editOperations":EDITS,"media":{"output":"Composed SDR H.264/AAC; source-preserving Rec.709 or 10-bit PQ/HLG HEVC","source":"local SDR/PQ/HLG video/audio/image/font","hdr":"assemble color:preserve retains PQ/HLG in 10-bit HEVC; composed outputs tone map to Rec.709; Dolby Vision compatible base layer only","recommendedWorkflow":["source-storyboard","budget-preview","inspect","assemble","plan-edit","apply-edit-plan","edit-preflight","delivery-preflight","render-start","artifact","compare-outputs","chapter-draft","delivery-check","delivery"],"asr":{"provider":"local whisper.cpp","configured":self.asr.is_some(),"machineTextRequiresReview":true}},"analysisProviderConfigured":self.provider.is_some(),"renderAnimation":"opacity; linear/step position and constant-viewport crop; other channels refused", "downloadHosts":self.downloads.hosts,"limits":{"requestBytes":8388608,"analysisRangeMs":300000,"outputDurationSeconds":3600,"canvasPixelsPerAxis":4096,"parallelRendersPerProject":1,"jobWaitMs":jobs::MAX_WAIT_MS},"transports":["CLI JSON","MCP stdio"],"supportedPlatform":"Linux; local filesystem with locking"}),
+                json!({"apiVersion":"1","version":env!("CARGO_PKG_VERSION"),"commands":["preview-range","quote-selects","screen-text","screen-search","content-qc","source-storyboard","budget-preview","host-readiness","agent-media","source-evidence","prepare-highlights","provider-search","provider-search-results","suggest-reframe","audio-cleanup","review-import","preview-word-alignment","accept-word-alignment","word-alignment","translation-context","plan-translation","batch-delivery-check","batch-delivery","thumbnail-candidates","chapter-draft","delivery-check","delivery-preflight","plan-edit","apply-edit-plan","assemble","edit-preflight","compare-outputs","maintain","analyze-start","library-export","library-import","import-url","interchange-export","interchange-import","catalog","verify-project","relink","cache-gc","backup-restore","batch-start","batch-status","delivery","studio","studio-state","reviews","resume","import","imports","transcribe-start","transcript-import","subtitle-import","transcript-search","compose","apply","restore","protect","unprotect","inspect","render-start","job-status","job-cancel","job-retry","artifact","backup"],"editOperations":EDITS,"media":{"output":"Composed SDR H.264/AAC; source-preserving Rec.709 or 10-bit PQ/HLG HEVC","source":"local SDR/PQ/HLG video/audio/image/font","hdr":"assemble color:preserve retains PQ/HLG in 10-bit HEVC; composed outputs tone map to Rec.709; Dolby Vision compatible base layer only","recommendedWorkflow":["source-storyboard","budget-preview","inspect","assemble","plan-edit","apply-edit-plan","edit-preflight","delivery-preflight","render-start","artifact","compare-outputs","chapter-draft","delivery-check","delivery"],"asr":{"provider":"local whisper.cpp","configured":self.asr.is_some(),"machineTextRequiresReview":true}},"analysisProviderConfigured":self.provider.is_some(),"renderAnimation":"opacity; linear/step position and constant-viewport crop; other channels refused", "downloadHosts":self.downloads.hosts,"limits":{"requestBytes":8388608,"analysisRangeMs":300000,"outputDurationSeconds":3600,"canvasPixelsPerAxis":4096,"parallelRendersPerProject":1,"jobWaitMs":jobs::MAX_WAIT_MS},"transports":["CLI JSON","MCP stdio"],"supportedPlatform":"Linux; local filesystem with locking"}),
             ),
             Request::AgentGuide {} => Ok(json!({"guide":include_str!("../AGENT_GUIDE.md")})),
             Request::Doctor {} => doctor(&self.backend),
@@ -1425,6 +1435,23 @@ impl Service {
                 }
                 Ok(serde_json::to_value(job)?)
             }
+            Request::SubtitleImport {
+                project,
+                asset_id,
+                language,
+                document,
+                expected_revision,
+                key,
+                dry_run,
+            } => crate::subtitles::import(
+                &mut Store::open(&self.path(&project)?)?,
+                asset_id,
+                language,
+                &document,
+                expected_revision,
+                &key,
+                dry_run,
+            ),
             Request::TranscriptImport {
                 project,
                 transcript,
@@ -1783,25 +1810,10 @@ fn phrase_search(
     let mut items = Vec::new();
     let mut seen = 0_usize;
     'transcripts: for transcript in transcripts {
-        // Hash incrementally so large transcripts do not require another
-        // complete serialized copy merely to identify their version.
-        struct HashWriter(Sha256);
-        impl std::io::Write for HashWriter {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.update(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let mut digest = HashWriter(Sha256::new());
-        serde_json::to_writer(&mut digest, transcript)?;
-        let transcript_sha = format!("{:x}", digest.0.finalize());
+        let transcript_sha = transcript.version()?;
         let asset = project.require_asset(&transcript.asset_id)?;
         let source_sha = &asset.fingerprint.sha256;
-        let mut cues: Vec<_> = transcript.cues.iter().collect();
-        cues.sort_by(|a, b| (a.start_ms, a.end_ms, &a.id).cmp(&(b.start_ms, b.end_ms, &b.id)));
+        let cues = transcript.chronological_cues();
         for first in 0..cues.len() {
             let mut combined = normalized(&cues[first].text);
             let first_end = combined.len();

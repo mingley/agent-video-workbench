@@ -253,6 +253,12 @@ python3 evaluation/editing_workflows_smoke.py --avw target/release/avw \
   --font /path/to/font.ttf --output /path/to/new-workflow-run
 ```
 
+The workflow also imports source captions from SRT and WebVTT, then reads
+both exported formats against the edited master. To time 50 quote selections
+on a 20,000-cue project, run [the quote benchmark](evaluation/quote_selects_performance.py)
+with `--baseline` and `--candidate` pointing to release binaries, the same
+FFmpeg paths and a fresh `--output` directory.
+
 Pass `--benchmark` for three interleaved five-second section previews and
 full two-minute exports. For the native Kdenlive 24.12 CLI trial, install the
 `otio-kdenlive-adapter==0.0.3` Python wheel alongside OpenTimelineIO and pass
