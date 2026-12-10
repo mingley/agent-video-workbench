@@ -1,6 +1,6 @@
 {
-  "tag": "v0.5.2",
-  "commit": "61acfc404ac9001e33cfdd04d0ba73a938bb0e72",
-  "qualificationRun": 42443616525,
-  "notes": "docs/releases/0.5.2.md"
+  "tag": "v0.6.0",
+  "commit": "53ce6bbe8161242ef76fe15ee339fcf3b3698b74",
+  "qualificationRun": 47842328666,
+  "notes": "docs/releases/0.6.0.md"
 }
